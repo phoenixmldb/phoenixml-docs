@@ -237,7 +237,7 @@ includes the ones below it.
 | none | `/health`, `/health/live`, `/health/ready` |
 | `read` | Containers: list, get, statistics. Documents: list, get, content, metadata, versions. Every `/api/query` call (execute, explain, validate, compile, compiled execute, stream). `/api/transform` and stylesheet list, get, content and validate. Schema list, get, content, versions and the three validate endpoints, every `/api/v1/validate` call, and `/api/v1/schemas` list, get and bundles. |
 | `write` | Containers: create, update. Indexes: add, remove, rebuild. Documents: create, update, content, delete, metadata update, version restore. Stylesheets: register, update, delete, and clearing the transform cache. Schema registration: `POST /api/schemas` and `POST /api/v1/schemas`. |
-| `admin` | Containers: delete (`DELETE /api/containers/{containerId}`). `/health/details`. On `/api/schemas`: update (`PUT /api/schemas/{id}`), delete (`DELETE /api/schemas/{id}`) and activate (`POST /api/schemas/{id}/versions/{v}/activate`). `DELETE /api/v1/schemas/{name}`, and loading or unloading schema bundles. |
+| `admin` | Containers: delete (`DELETE /api/containers/{containerId}`, see [Deleting a container](#rest-server-deleting-a-container)). `/health/details`. On `/api/schemas`: update (`PUT /api/schemas/{id}`), delete (`DELETE /api/schemas/{id}`) and activate (`POST /api/schemas/{id}/versions/{v}/activate`). `DELETE /api/v1/schemas/{name}`, and loading or unloading schema bundles. |
 
 A credential without the level a route needs gets `403`. When `Auth:RequireAuthentication` is
 `false`, an anonymous caller gets `401` on any write or admin route.
@@ -444,6 +444,18 @@ validated as if it declared its root element with that DTD.
   SVRL). A text of the SVRL longer than 4096 characters is cut and ends with `… [truncated]`. A
   cancelled request stops the validation.
 - A compiled schema is cached with its includes, so a changed include is compiled again.
+
+### REST server: deleting a container
+
+`DELETE /api/containers/{containerId}` needs the `admin` scope (a `write` key gets `403`) and takes
+`?force=`:
+
+- `force=true` deletes the container and its documents: `204`.
+- `force=false` (the default) on a container that holds a document: `409`, `Container '<name>' is not
+  empty. Pass force=true to delete with documents.` Nothing is deleted. The container's own settings
+  document does not count as a document.
+- `force=false` on an empty container deletes it: `204`.
+- A missing container, or a reserved `_eps_` name: `404`.
 
 ### REST server: indexes
 
