@@ -114,8 +114,9 @@ such an index. The rebuild operations:
 | gRPC server | `IndexService.RebuildIndex` |
 | Embedded | `DocumentDatabase.RebuildIndexesAsync(containerName)` |
 
-Typed dateTime metadata is stored as an instant. A value stored earlier keeps its instant; a rebuild
-does not change it.
+Typed dateTime metadata is stored with the offset it was written with, and reads back with it. Metadata
+queries and metadata indexes compare the instant. See
+[Metadata: Typed values read back as written](metadata.md#typed-values-read-back-as-written).
 
 ## Embedded engine in a host that is not in UTC
 

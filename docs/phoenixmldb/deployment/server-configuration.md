@@ -63,9 +63,10 @@ server runs no background full-text worker, so it ignores this section with a wa
 | Setting | Default | Notes |
 |---|---|---|
 | `BasePath` | `./schemas` | A blank value fails startup. |
-| `BundlePath` | `./bundles` | A blank value fails startup. |
+| `BundlePath` | `./bundles` | A blank value fails startup. A folder of bundle archives (`{bundleId}.zip`). Schema bundles are kept in the database (container `_eps_schema_bundles`). At startup the server imports each archive in this folder that the database does not have, once; on a cluster, the leader imports its own folder each time it becomes leader. The files are not deleted. Bundles are not read from the folder after the import. |
 | `AllowHttpResolution` | `false` | Whether http(s) schema locations are fetched. An http(s) location also needs its origin in `PhoenixmlDb:ResourceAccess:AllowedHttpOrigins`. |
 | `CacheExpirationMinutes` | `60` | How long compiled schemas stay cached. At least 1. |
+| `MaxErrorsCeiling` | `1000` | The most findings one Schematron validation reports. A request's `MaxErrors` above it counts as this value. |
 | `MaxCacheSize` | | Has no effect; a startup warning says so. |
 
 `BasePath` is relative to the server's working directory. Which schema locations the validators
@@ -75,8 +76,10 @@ serve (registered schemas, files in `BasePath`, and locations allowed by
 
 ## REST server resource limits
 
-These sections apply to the **REST server** (except `RegexMatchTimeoutMs`, `MaxTimeoutSeconds` and
-`MaxConcurrentQueriesPerApiKey`, which apply to both).
+These sections apply to the **REST server**, except `RegexMatchTimeoutMs`, `MaxTimeoutSeconds`,
+`MaxConcurrentQueriesPerApiKey` and the query compilation bounds (`MaxQueryTextLength`,
+`MaxQueryDepth`, `MaxQueryNodes`, `MaxPathSteps`, `MaxArrowCount`, `LargeStackExecution`), which
+apply to both.
 
 ### Queries: `PhoenixmlDb:Query`
 
@@ -90,7 +93,13 @@ These sections apply to the **REST server** (except `RegexMatchTimeoutMs`, `MaxT
 | `MaxPageSize` | `1000` | |
 | `EnableCaching` | `false` | Compiled-plan caching isn't available yet; `true` stops startup. |
 | `CacheSize` | `100` | Stored compiled-query handles. An evicted or unknown handle returns `404`. |
-| `RegexMatchTimeoutMs` | `2000` | 1 to 2147483646. Bounds regular-expression evaluation in **both** servers: a regex that runs past it returns `504` (REST) or `DeadlineExceeded` (gRPC). |
+| `RegexMatchTimeoutMs` | `2000` | 1 to 60000; a larger value stops startup. Bounds regular-expression evaluation in **both** servers, for every query and transformation: a regex that runs past it returns `504` (REST) or `DeadlineExceeded` (gRPC). A query cancelled during a match keeps running until the match ends or reaches this limit. |
+| `MaxQueryTextLength` | `65536` | Both servers. The longest raw query text, in characters: every character, string literals and comments included. A longer query is refused before it is parsed. `0` means no limit. |
+| `MaxQueryDepth` | `1000` | Both servers. The deepest query syntax tree, measured from the parsed tree. `0` means no limit. |
+| `MaxQueryNodes` | `50000` | Both servers. The most expressions a query syntax tree may hold. `0` means no limit. |
+| `MaxPathSteps` | `256` | Both servers. The most steps in one path expression, and predicates on one step. `0` means no limit. |
+| `MaxArrowCount` | `20` | Both servers. The most arrow operators (`=>`, `=!>`) a query may use, counted from the parsed tree. `0` means no limit. |
+| `LargeStackExecution` | `true` | Both servers. Parse, compile and evaluate each query on a dedicated thread with a large stack. It does not change what a query returns, its errors, cancellation or its time limit. |
 
 **Query timeout.** The limit applied is the first that is set of the request's `TimeoutSeconds`,
 the container's `QueryTimeoutSeconds` and `DefaultTimeoutSeconds`, then capped at
@@ -99,6 +108,20 @@ the container's `QueryTimeoutSeconds` and `DefaultTimeoutSeconds`, then capped a
 The limit covers the whole call: for a streamed answer it includes the time the client takes to
 read the results. The gRPC server's limit is the request's `timeout_ms`, at most `MaxTimeoutSeconds`;
 see [Reads During Writes: Time limits](../reads-during-writes.md#time-limits).
+
+**Query compilation bounds.** A query over `MaxQueryTextLength`, `MaxQueryDepth`,
+`MaxQueryNodes`, `MaxPathSteps` or `MaxArrowCount` is refused before it is compiled, with a message
+that names the setting: `400` on the REST server (`POST /api/query/validate` reports it as a
+validation error, `POST /api/query/compile` answers `400`), and `InvalidArgument` on the gRPC server.
+A negative value stops startup. A query that needs a large inline string literal raises
+`MaxQueryTextLength`, or passes the data as an external variable or a document. The request body is
+bounded separately by `PhoenixmlDb:Documents:MaxRequestBodySize`. With `LargeStackExecution` off,
+`MaxQueryDepth` is what keeps a query from overflowing the request thread's stack. Arrow chains are
+bounded by `MaxQueryDepth`, because the parser turns each arrow into a function call.
+
+The same bounds apply to embedded callers by default. Set `DocumentDatabase.QueryGuard` to change
+them. They apply to query text; a query built from a `PhoenixmlDb.Linq` expression tree is not
+bounded by them.
 
 **Results.** `MaxResults` below 1 or `Skip` below 0 returns `400`. `HasMore` reports whether more
 results exist, and `TotalCount` is the number of items returned.
@@ -123,6 +146,8 @@ limit that has since been lowered.
 | `MaxExecutionTimeSeconds` | `60` | Over it returns `504`. |
 | `MaxConcurrentTransforms` | by processor count | When reached, new transforms get `503`. Unset, it's min(16, max(4, 2 × processor count)): 4 on 1–2 cores, 8 on 4 cores, 16 on 8 or more. A configured value wins, may exceed 16, and must be at least 1. |
 | `MaxAbandonedTransforms` | `4` | Transforms still running after their time limit; when reached, new transforms get `503`. |
+| `StopGraceMilliseconds` | min(250 ms, time limit / 10) | How long a transformation still running at its time limit gets to end once it is cancelled. One that ends in that time is not abandoned. The answer is `504` either way. When set: at least 1, less than `MaxExecutionTimeSeconds` × 1000, at most 60000. Raise it where a loaded machine logs transformations as abandoned (event 3004) that end shortly after. |
+| `MaxSourceNesting` | `2000` | How deep elements may nest in what a transformation reads (the document element is 1): the source, each pipeline step's source, the stylesheet and its modules, and a document the stylesheet loads. Entities count once expanded. 1 to 8192. |
 | `MaxStylesheets` | `1000` | Registering beyond it returns `409`. |
 | `AllowedOutputMethods` | `xml`, `html`, `xhtml`, `text`, `json` | A stylesheet whose `xsl:output` method isn't listed returns `400`, at registration and when it runs. A configured list replaces the default. |
 | `CacheStylesheets` | `true` | |
@@ -157,12 +182,31 @@ server**, read-only and read-write. The rules are in
 
 | Setting | Default | Rule |
 |---|---|---|
-| `LeaseSeconds` | `30` | A transaction that no call has used for this long is rolled back. A use is a call that names the transaction: a write, a commit, a rollback. `GetTransactionStatus` is not a use. |
-| `MaxLifetimeSeconds` | `300` | A transaction that has been open this long is rolled back, used or not. |
+| `LeaseSeconds` | `30` | A read-only transaction that no call has used for this long is ended. A use is a call that names the transaction: a read, a commit, a rollback. `GetTransactionStatus` is not a use. |
+| `MaxLifetimeSeconds` | `300` | A read-only transaction that has been open this long is ended, used or not. |
+| `WriteLeaseSeconds` | `5` | A read-write transaction that no call has used for this long is rolled back. A write is a use. |
+| `WriteMaxLifetimeSeconds` | `30` | A read-write transaction that has been open this long is rolled back, used or not. |
+| `CommitWaitSeconds` | `5` | How long a commit waits for the other calls on its transaction that are still running. |
 | `MaxOpen` | `64` | Transactions open at one moment on the server. |
 | `MaxOpenPerApiKey` | `16` | Transactions open at one moment for one API key (for all callers together on a server without keys). At most `MaxOpen`. |
 
-One more `BeginTransaction` at `MaxOpen` or `MaxOpenPerApiKey` is answered `ResourceExhausted`.
+Each is 1 to 86400; another value stops startup. One more `BeginTransaction` at `MaxOpen` or
+`MaxOpenPerApiKey` is answered `ResourceExhausted`.
+
+## gRPC server dump and load
+
+The settings under `PhoenixmlDb:Dump` apply to `AdminService.Dump` and `AdminService.LoadDump` on the **gRPC server**
+([Server Mode: Dump and load over gRPC](server-mode.md#dump-and-load-over-grpc)). They are checked at
+startup, and a refusal names the key.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `MaxTotalBytes` | 16 GiB | The most a dump that a client sends may decompress to. |
+| `MaxEntryBytes` | 32 MiB | The most one entry of a dump that a client sends may declare. |
+| `WriteStallTimeout` | 2 minutes | A dump message that the client does not take within this time ends the call. |
+| `MaxSnapshotLifetime` | 1 hour | The longest a dump's read transaction lasts. The call then fails `Aborted`. |
+| `MaxConcurrentDumps` | `1` | Dumps running at one moment. One more is refused `ResourceExhausted`. |
+| `MaxConcurrentLoads` | `1` | Loads running at one moment. One more is refused `ResourceExhausted`. |
 
 ## Telemetry export
 

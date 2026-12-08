@@ -6,7 +6,7 @@ sort: 3
 
 # Index API
 
-Indexes are configured on `ContainerOptions.Indexes` — a fluent `IndexConfiguration` builder (`PhoenixmlDb.Core`) — when a container is created. There is no live API to add, drop, list, or inspect an index against a container that already exists; a container's index set is fixed at creation. See [Indexing](../indexing.md) for a conceptual walkthrough and [Full-Text Search](../full-text-search.md) for the full-text index in depth.
+Indexes are configured on `ContainerOptions.Indexes` — a fluent `IndexConfiguration` builder (`PhoenixmlDb.Core`) — when a container is created. `DocumentDatabase.AddIndexAsync`, `DropIndexAsync` and `ListIndexes` add, drop and list the indexes of an existing container ([below](#adding-dropping-and-listing-indexes)). See [Indexing](../indexing.md) for a conceptual walkthrough and [Full-Text Search](../full-text-search.md) for the full-text index in depth.
 
 ## `IndexConfiguration`
 
@@ -31,7 +31,7 @@ opts.Indexes.AddNameIndex((string?)null);
 IndexConfiguration AddPathIndex(string pathPattern)
 ```
 
-Speeds up path expression evaluation. `pathPattern` is an XPath-like pattern: `/` (child), `//` (descendant-or-self), `@` (attribute), `*` (wildcard) — e.g. `"/product/name"`, `"//customer/address"`. Call it once per path; there is no multi-path overload, so index several paths with successive chained calls:
+Records the nodes a path pattern matches. `pathPattern` is an optional `/` or `//`, then name or `*` steps separated by `/` or `//`, with an optional `@name` or `@*` last step — e.g. `"/product/name"`, `"//customer/address"`. Each `//` matches at any depth. Any other pattern throws `PathPatternException`; see [Indexing: Path patterns](../indexing.md#path-patterns). Call it once per path; there is no multi-path overload, so index several paths with successive chained calls:
 
 ```csharp
 opts.Indexes
@@ -168,6 +168,67 @@ ValueTask<IReadOnlyDictionary<string, IndexRebuildResult>> RebuildStaleIndexesAs
 
 Rebuilds every container listed by `ContainersWithStaleIndexes()`, one at a time, and returns each result by container name. Meant for startup, after `EnableIndexing()`.
 
+## Adding, dropping and listing indexes
+
+### `DocumentDatabase.AddIndexAsync`
+
+```csharp
+ValueTask<IndexBuildHandle> AddIndexAsync(string containerName, IndexDefinition definition,
+    AddIndexOptions? options = null, CancellationToken cancellationToken = default)
+```
+
+Stores the definition and starts an online build over the stored documents. Returns an
+`IndexBuildHandle`; its `Completion` task finishes when the build is done. Only the added index is
+pending: the container's other indexes stay `Complete` and in use. `AddIndexOptions.BatchSize`
+(default 256, at least 1) sets the documents per build batch. Build an `IndexDefinition` with
+`IndexConfiguration`:
+
+```csharp
+var definition = new IndexConfiguration()
+    .AddValueIndex("/product/@price", XdmValueType.XdmDecimal)
+    .Indexes.Single();
+await (await db.AddIndexAsync("products", definition)).Completion;
+```
+
+Throws `ContainerNotFoundException` (no such container), `IndexAlreadyExistsException` (a different
+index on the same target), `InvalidOperationException` (indexing not enabled) and
+`PathPatternException` (the pattern is not a path pattern). An identical definition is a success that
+changes nothing.
+
+### `DocumentDatabase.DropIndexAsync`
+
+```csharp
+ValueTask DropIndexAsync(string containerName, IndexDropTarget which, CancellationToken cancellationToken = default)
+```
+
+`IndexDropTarget` names the index by kind and target: `ValueIndex(string pathPattern)`,
+`PathIndex(string pathPattern)`, `NameIndex(string? namespaceName = null)`,
+`FullTextIndex(string? pathPattern = null)`, `MetadataIndex(XdmQName metadataName)`. A metadata
+target matches the namespace and the local name. Throws `ContainerNotFoundException`,
+`IndexNotFoundException` (no index matches the target) and `InvalidOperationException` (indexing not
+enabled).
+
+### `DocumentDatabase.ListIndexes`
+
+```csharp
+IReadOnlyList<IndexInfo> ListIndexes(string containerName)
+```
+
+`IndexInfo(string Kind, string Target, IndexState State, string? BuildWatermark, string? FailureReason = null)`.
+`IndexState` is `Complete`, `Building`, `Stale` or `Failed`. A metadata index's `Target` is its
+EQName (`Q{}tag`, `Q{urn:x}tag`). See [Indexing: Index states](../indexing.md#index-states).
+
+### `DocumentDatabase.WaitForIndexBuildsAsync`
+
+```csharp
+ValueTask WaitForIndexBuildsAsync(string? containerName = null, CancellationToken cancellationToken = default)
+```
+
+Runs every pending index build, or the named container's, to completion and returns. Continues a build
+an earlier process left unfinished. A build that fails throws here, and a second call continues it.
+Cancelling stops the wait, not the builds. Throws `InvalidOperationException` when indexing is not
+enabled and `ContainerNotFoundException` for an unknown container.
+
 ## Full-text search (`IndexManager`)
 
 These members live on the `IndexManager` returned by `EnableIndexing()`. Full detail, including the exactness guarantee while the background worker lags, is on the [Full-Text Search](../full-text-search.md) page — this is the member-by-member reference.
@@ -192,7 +253,7 @@ These members live on the `IndexManager` returned by `EnableIndexing()`. Full de
 
 ## Error Handling
 
-`SearchFullText` throws `InvalidOperationException` when the container's indexes are stale — call `RebuildIndexesAsync` first (see [Rebuilding](../full-text-search.md#rebuilding)). `RebuildIndexesAsync` throws `InvalidOperationException` if `EnableIndexing()` was never called. Beyond those two, index configuration errors surface as ordinary argument validation on `IndexConfiguration`'s `Add*Index` methods (e.g. a `null` required path pattern) — there is no dedicated `IndexExistsException` / `InvalidIndexDefinitionException` family, because there is no live create/drop to raise them against.
+`SearchFullText` throws `InvalidOperationException` when the container's indexes are stale — call `RebuildIndexesAsync` first (see [Rebuilding](../full-text-search.md#rebuilding)) — or while its full-text index is being built. `RebuildIndexesAsync`, `AddIndexAsync`, `DropIndexAsync` and `WaitForIndexBuildsAsync` throw `InvalidOperationException` if `EnableIndexing()` was never called. A path pattern that is not a path pattern throws `PathPatternException` (an `ArgumentException`) whose message names the position. `AddIndexAsync` throws `IndexAlreadyExistsException` when a different index already covers the same target.
 
 ## Next Steps
 

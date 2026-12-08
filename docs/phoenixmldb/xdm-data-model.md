@@ -72,9 +72,10 @@ Contains character data between elements.
 <message>Hello, World!</message>
 ```
 
-> **Note:** Adjacent text nodes are always merged. CDATA sections become text nodes. Unless the
-> container sets `PreserveWhitespace = true`, whitespace-only text nodes are dropped when a
-> document is stored.
+> **Note:** Adjacent text nodes are always merged. CDATA sections become text nodes. A container
+> keeps every whitespace character by default. A container created with
+> `PreserveWhitespace = false` drops whitespace-only text in element-only content (indentation) when
+> a document is stored, and keeps whitespace in mixed content and under `xml:space="preserve"`.
 
 ### Comment Node
 

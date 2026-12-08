@@ -53,7 +53,7 @@ string? received = bt is { } v ? XdmValue.To<string>(v) : null;
 
 ### Typed values
 
-`XdmValue.From` keeps the CLR type: `string`, `bool`, `long`, `int`, `short`, `byte`, `decimal`, `double`, `float`, `DateTimeOffset`, `DateTime`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Uri`, `XdmQName` and `byte[]`. Any other type throws `NotSupportedException`. A `DateTime` (from Core 2.1.0) must have `Kind` `Utc` or `Local`; `Unspecified` throws `ArgumentException`, because it names no instant. `To<DateTime>` returns the stored instant as UTC. Typed dateTime metadata is stored as an instant in UTC; see [Dates and Times](dates-and-times.md) for the text forms the servers accept. `XdmValue.To<T>` reads a value back and throws `InvalidCastException` when the stored type doesn't match `T`.
+`XdmValue.From` keeps the CLR type: `string`, `bool`, `long`, `int`, `short`, `byte`, `decimal`, `double`, `float`, `DateTimeOffset`, `DateTime`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Uri`, `XdmQName` and `byte[]`. Any other type throws `NotSupportedException`. A `DateTime` (from Core 2.1.0) must have `Kind` `Utc` or `Local`; `Unspecified` throws `ArgumentException`, because it names no instant. `To<DateTime>` returns the stored instant as UTC. A typed dateTime value keeps the offset it was written with; see [Typed values read back as written](#typed-values-read-back-as-written), and [Dates and Times](dates-and-times.md) for the text forms the servers accept. `XdmValue.To<T>` reads a value back and throws `InvalidCastException` when the stored type doesn't match `T`.
 
 For names you use repeatedly, a `MetadataProperty<T>` (`PhoenixmlDb.Core.Metadata`) carries the namespace, the local name and the CLR type together:
 
@@ -66,6 +66,30 @@ var created = new MetadataProperty<DateTimeOffset>(workflowNs, "created");
 await container.SetMetadataAsync("report.xml", created, DateTimeOffset.UtcNow);
 DateTimeOffset when = await container.GetMetadataAsync("report.xml", created);
 ```
+
+### Typed values read back as written
+
+A typed metadata value reads back as the value written. This holds for the embedded API,
+`phx:metadata` in a query, the gRPC server, the REST API and a dump.
+
+- **`xs:dateTime` keeps its offset.** `2024-01-15T07:00:00-05:00` reads back as
+  `2024-01-15T07:00:00.0000000-05:00`. A value without a timezone is UTC and reads back with
+  `+00:00`.
+- **Comparisons use the instant.** Equality and range queries, with or without a metadata index,
+  compare the instant: `2024-01-15T07:00:00-05:00` equals `2024-01-15T12:00:00Z`. In a multi-value
+  set, two values that are one instant in different offsets are one value. The first one written is
+  kept.
+- **`xs:time` keeps its fraction of a second.** It reads back in the canonical form: `10:11:12.5`,
+  and `10:11:12` when it has no fraction.
+- **`xs:float` is reported as an `xs:double`** over gRPC, in `phx:metadata` and on the REST API.
+  The text is the double value of the float: `0.1f` is `0.10000000149011612`.
+- **Infinities** of `xs:double` and `xs:float` are `INF` and `-INF`. A write accepts `INF`, `+INF`,
+  `-INF` and `NaN`.
+- **An `xs:date` or `xs:time` with a timezone** (`2024-01-15Z`, `12:00:00+01:00`) is refused. The
+  message says that the timezone would be lost. Store the value without the timezone, or as an
+  `xs:dateTime`.
+- **Client library:** `DocumentMetadata.Instant` writes the offset given, and
+  `DocumentMetadata.TimeOfDay` writes the fraction of a second.
 
 ### How It Works
 
@@ -82,6 +106,11 @@ string? value = await container.GetMetadataAsync("doc.xml", "status");
 // Qualified name
 XdmValue? typed = await container.GetMetadataAsync("doc.xml", db.MetadataName(container, "urn:example:source", "type"));
 ```
+
+A read writes nothing. On a database where no metadata was ever set, an unqualified name
+(`GetMetadataAsync(doc, "status")`, `phx:metadata($doc, 'status')`) has no value: the result is
+`null`, or the empty sequence in a query. This holds on a database opened read-only too. A document
+that does not exist is still refused with `DocumentNotFoundException`.
 
 ### All Metadata
 
@@ -168,7 +197,27 @@ var container = await db.OpenOrCreateContainerAsync("orders", opts =>
 });
 ```
 
-`OpenOrCreateContainerAsync` applies `configure` only when it creates the container; an existing container keeps the indexes it was created with.
+Each qualified name has its own index. Indexes on `status` in no namespace, in the default
+metadata namespace and in `urn:example:biztalk` can all exist on one container. Each answers only
+its own name, and dropping one leaves the others.
+
+Index listings name a metadata index by its EQName, `Q{namespace-uri}local-name`, and
+`Q{}local-name` for no namespace:
+
+| Where | Name of the index on `tag` in `urn:x` |
+|---|---|
+| `DocumentDatabase.ListIndexes`, `Target` | `Q{urn:x}tag` |
+| gRPC `ListIndexes`, `name` / `path` | `metadata:Q{urn:x}tag` / `Q{urn:x}tag` |
+| REST `GET …/indexes` and the container's `indexes`, `name` / `xpath` | `metadata:Q{urn:x}tag` / `Q{urn:x}tag` |
+| `IndexAlreadyExistsException` text | `… a metadata index on 'Q{urn:x}tag' …` |
+
+gRPC `DropIndex` and REST `DELETE …/indexes/<name>` take the name as listed. The REST server's
+built-in tags index is listed as `metadata:Q{}tags`. `IndexDropTarget.MetadataIndex(XdmQName)`
+matches the namespace and the local name.
+
+`OpenOrCreateContainerAsync` applies `configure` only when it creates the container. Indexes are
+added to and dropped from an existing container with `AddIndexAsync` and `DropIndexAsync`; see
+[Indexing: Adding and dropping indexes](indexing.md#adding-and-dropping-indexes).
 
 `QueryMetadataAsync` and `QueryMetadataRangeAsync` use a matching index when indexing is enabled for the process (`db.EnableIndexing()`) and the container's indexes are not stale; otherwise they scan. Either way they return the same documents. See [Indexing](indexing.md).
 

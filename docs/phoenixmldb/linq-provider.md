@@ -66,8 +66,11 @@ case**: `b.Price` is `price`. A property called `ReleaseDate` therefore addresse
 When results are materialized, each writable property is filled from the child element or
 attribute whose local name matches the property name, ignoring case.
 
-Without a class, `container.AsQueryable()` returns `XmlElement` rows and you navigate with the
-[XML navigation extensions](#xml-navigation-extensions).
+Without a class, `container.AsQueryable()` is an `IQueryable<XmlElement>`, and you navigate with the
+[XML navigation extensions](#xml-navigation-extensions). Each row is the document's root element,
+materialized as the provider's `XmlElement` with its child elements, its attributes (namespace
+declarations excluded), its `ParentElement` links and its string value.
+`Select(e => e.Element("name"))` yields `XmlElement` rows the same way.
 
 ### Async Operations
 
@@ -353,11 +356,18 @@ the provider casts that side to the type implied by the C# comparison:
 |-------------------|-------------|
 | `decimal` | `xs:decimal` |
 | `int`, `long`, `short`, `byte` | `xs:integer` |
-| `double`, `float` | `xs:double` |
+| `double` | `xs:double` |
+| `float` | `xs:float` |
 | `DateTime`, `DateTimeOffset` | `xs:dateTime` |
 | `DateOnly` | `xs:date` |
+| `TimeOnly` | `xs:time` |
 | `bool` | `xs:boolean` |
 | `string` | no cast; compared as the node's string value |
+
+Constants keep their value. A `DateTimeOffset` constant keeps its offset, and every `DateTime` and
+`DateTimeOffset` constant keeps its fraction of a second. A `DateTime` with no kind is UTC. A
+`DateOnly` constant is an `xs:date`, a `TimeOnly` constant an `xs:time`, and a `float` constant an
+`xs:float`.
 
 Nullable types use their underlying type. A `bool` property used on its own (for example
 `Where(b => b.InStock)`) is read as `xs:boolean(string(path))`, so `<instock>false</instock>`

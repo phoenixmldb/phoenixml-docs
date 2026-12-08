@@ -26,8 +26,10 @@ This version contains:
   507 bytes in UTF-8. See [Documents & Storage: The name rule](phoenixmldb/documents-and-storage.md#the-name-rule).
 - **LMDB 1.0.1 storage** (LightningDB 0.23.1), with detection of databases in the LMDB 0.9 format
   and the `PhoenixmlDb.Migrate` tool. See [Upgrading to LMDB 1.0](phoenixmldb/deployment/lmdb-upgrade.md).
-- **Libraries**: PhoenixmlDb.Core 2.5.0, PhoenixmlDb.XQuery 2.9.0, PhoenixmlDb.Xslt 2.9.0. See
-  [Installation](getting-started/installation.md).
+- **Libraries**: PhoenixmlDb.Core 2.7.0, PhoenixmlDb.XQuery 3.2.0, PhoenixmlDb.Xslt 3.2.0. See
+  [Installation](getting-started/installation.md). Full text follows XQuery and XPath Full Text 3.0,
+  and existing full-text indexes are rebuilt once. See
+  [Full-Text Search: How the index analyses text](phoenixmldb/full-text-search.md#how-the-index-analyses-text).
 - **Server configuration** under one root, `PhoenixmlDb:*`, validated at startup, with a startup
   summary of the effective configuration. See
   [Server Configuration](phoenixmldb/deployment/server-configuration.md).
@@ -55,10 +57,56 @@ This version contains:
 - **The full-text index after a crash** opens and searches without a rebuild. An index that cannot
   be read marks its container stale (event 1103) until it is rebuilt. See
   [Full-Text Search: After a crash](phoenixmldb/full-text-search.md#after-a-crash).
+- **Online index lifecycle.** `AddIndexAsync` and `DropIndexAsync` add and drop indexes on a live
+  container, and gRPC and the REST API do the same, replicated on a cluster. Adding an index builds
+  only that index; the others stay in use. `ListIndexes` reports each index's state, and
+  `WaitForIndexBuildsAsync` waits for builds. See
+  [Indexing: Adding and dropping indexes](phoenixmldb/indexing.md#adding-and-dropping-indexes).
+- **Index path patterns** are names, `*` and `@name` steps, and each `//` means any depth. Any other
+  pattern is refused with `PathPatternException`. See [Indexing: Path patterns](phoenixmldb/indexing.md#path-patterns).
+- **Path index lookups** (`IndexManager.TryQueryByPath`, `QueryByPath`) answer only what evaluating the
+  path would select. See [Indexing: Path Index](phoenixmldb/indexing.md#path-index).
+- **Metadata indexes** are named by namespace and local name, as `Q{uri}local`. See
+  [Metadata: Metadata Indexing](phoenixmldb/metadata.md#metadata-indexing).
+- **Typed metadata reads back as written**: an `xs:dateTime` keeps its offset, an `xs:time` its
+  fraction of a second, and an `xs:float` is reported as the `xs:double` it is. See
+  [Metadata](phoenixmldb/metadata.md#typed-values-read-back-as-written).
+- **JSON documents** keep every character of their strings. The REST API and the gRPC server answer
+  with JSON text, and restoring a version of a JSON document stores JSON. See
+  [JSON Storage](phoenixmldb/json-support/json-storage.md#reading-json-back).
+- **New containers keep whitespace** (`PreserveWhitespace` is `true`). See
+  [Documents & Storage: Container Options](phoenixmldb/documents-and-storage.md#container-options).
+- **Container names** follow a rule, and names beginning with `_eps_` are reserved for the servers.
+  See [Documents & Storage: Container names](phoenixmldb/documents-and-storage.md#container-names).
+- **Document content rules**: a document nested more than 2,000 levels deep, or one that refers to an
+  external entity, is refused. See [Documents & Storage: Storing Documents](phoenixmldb/documents-and-storage.md#storing-documents).
+- **Deleting a container** removes its data: a purge removes the rows of a deleted container in
+  batches. See [Documents & Storage: Container Operations](phoenixmldb/documents-and-storage.md#container-operations).
+- **Portable dump and load**: `DumpAsync`, `LoadDumpAsync`, and over gRPC for admin keys. See
+  [Documents & Storage: Portable dump and load](phoenixmldb/documents-and-storage.md#portable-dump-and-load).
+- **Container queries** are evaluated once per document, once over the container, or once with no
+  context item, by what the query reads. A query over `collection()` on an empty container answers as
+  over an empty collection. See
+  [Documents & Storage](phoenixmldb/documents-and-storage.md#once-per-document-or-once-over-the-container).
+- **A query cannot change a stored document** (`XUST0002`), and a node passed in as an external
+  variable is refused (`phx:XPDY9002`). See [Queries API: XQuery Update](phoenixmldb/api-reference/queries.md#xquery-update).
+- **The untyped LINQ queryable** `container.AsQueryable()` returns `XmlElement` rows. See
+  [LINQ Provider](phoenixmldb/linq-provider.md).
+- **Query compilation bounds** on both servers and for embedded callers (`MaxQueryTextLength`,
+  `MaxQueryDepth`, `MaxQueryNodes`, `MaxPathSteps`, `MaxArrowCount`, `LargeStackExecution`). See
+  [Server Configuration](phoenixmldb/deployment/server-configuration.md#rest-server-resource-limits).
+- **REST server**: DTD, RELAX NG and Schematron validation; schemas and bundles kept in the database;
+  conditional writes with `If-Match` in one transaction. See
+  [Server Mode](phoenixmldb/deployment/server-mode.md#rest-server-validation).
+- **The gRPC server also serves the REST API**, on its TLS port, with every write replicated on a
+  cluster. See [Server Mode](phoenixmldb/deployment/server-mode.md#the-rest-api-on-the-grpc-server).
+- **Cluster**: a write can also be refused by every node; a node whose apply fails stops and reports
+  Unhealthy; a restarted node applies only the entries after its store's applied position. See
+  [Cluster Mode](phoenixmldb/deployment/cluster-mode.md#an-apply-that-fails).
 
 #### Behaviour you can see
 
-With PhoenixmlDb.XQuery 2.9.0, PhoenixmlDb.Xslt 2.9.0 and PhoenixmlDb.Core 2.5.0:
+With the libraries of this version:
 
 | Area | Behaviour |
 |---|---|
@@ -89,6 +137,11 @@ With PhoenixmlDb.XQuery 2.9.0, PhoenixmlDb.Xslt 2.9.0 and PhoenixmlDb.Core 2.5.0
 | Schema import: binding `xml`/`xmlns`, a prefix with an empty target namespace, two imports of one namespace | Refused: `XPST0003`, with a message leading with `XQST0070` / `XQST0057` / `XQST0058` |
 | `import schema` inside a library module | `XQST0009` |
 | An unavailable stylesheet module | `XTSE0165: Cannot find stylesheet module '<href>'` |
+| `fn:serialize` with no parameters, or with a map that names no method | The `xml` method: `serialize((true(), 'a'))` is `true a`; `serialize(map{'k':1})` is `SENR0001` |
+| A stylesheet that is not guaranteed streamable, on the REST server | `XTSE3430` at compile time. The library's `StreamingFallback` is not a server setting |
+| `json-doc('data.json')` (a relative URI with no base) | `FOUT1170`. Give an absolute path or URI inside `AllowedFileRoots` |
+| `collection('/etc?select=*')` and other directory collections in a query | `FODC0002`: a query's `collection()` reads stored documents only |
+| Cancelling a query | Also stops its compilation |
 
 For code that calls the engine's stylesheet resolver directly (the `ResourceResolver` of
 `ResourceAccessPolicy.ToStylesheetResourcePolicy`): a stylesheet module that is not supplied (not
@@ -116,6 +169,7 @@ each time it is asked for.
 - Reads in a cluster are node-local and not linearizable.
 - The Raft log format has no version number.
 - `PhoenixmlDb:Query:EnableCaching` cannot be turned on.
+- Writes are serialized: one write commits at a time, and other writes wait.
 - Migration tool: only linux-x64 is run; there is no disk-space check up front; a single value of
   about 2 GiB or more is untested.
 
@@ -130,6 +184,24 @@ Storage and platform:
   [Upgrading to LMDB 1.0](phoenixmldb/deployment/lmdb-upgrade.md).
 - An over-long or otherwise refused document name throws `InvalidDocumentNameException` (an
   `ArgumentException`) before anything is written.
+- A new container keeps whitespace. Create it with `PreserveWhitespace = false` to strip indentation.
+- A document nested more than 2,000 levels deep, or one that refers to an external entity, is refused
+  with `DocumentContentRefusedException`.
+- A container name with a control or invisible character, `/` or `\`, or more than 511 bytes is
+  refused. Names beginning with `_eps_` are reserved on the servers.
+- A full-text index is rebuilt once on upgrade. Until then full-text search on its container is
+  refused.
+
+Indexes:
+
+- An index pattern that is not a path pattern is refused with `PathPatternException`. A stored one is
+  reported `Failed` (event 1104): drop it and add it again with a pattern.
+- A container logged with event 1030 or 1031 needs `RebuildIndexesAsync` (or the servers' rebuild)
+  before its path lookups, value lookups through a `//` pattern and full-text searches answer.
+- `IndexManager.QueryByPath` throws `InvalidOperationException` for a path it cannot answer exactly;
+  use `TryQueryByPath`.
+- Metadata indexes are listed and dropped by their EQName (`metadata:Q{}tags` for the REST server's
+  tags index).
 
 Configuration:
 
@@ -162,6 +234,10 @@ Queries:
 - The result of `validate` is typed: comparing it as untyped (`qty = '012'`) is `XPTY0004`.
   `validate strict` of an undeclared element is `XQDY0084`.
 - A module graph that chains more than 64 modules is `XQST0059`.
+- A query that inserts, deletes, replaces or renames a stored node is `XUST0002`. Use the write API,
+  or copy-modify on a copy.
+- A node bound as an external variable is `phx:XPDY9002`. Pass its serialized text.
+- `PhoenixmlDb:Query:RegexMatchTimeoutMs` above 60000 stops startup.
 - A query or transformation that imports a module over http(s) reads no files. Fetch the files over
   http(s) too, or keep the module as a file; see
   [Modules read over HTTP](phoenixmldb/resource-access.md#modules-read-over-http).
@@ -180,6 +256,7 @@ Stylesheets (REST server):
 - Inside a file module, `static-base-uri()` and `base-uri()` are `phoenixmldb-file:///root-N/…`; see
   [How stylesheet modules read from files are named](phoenixmldb/resource-access.md#how-stylesheet-modules-read-from-files-are-named).
 - An XPath syntax error in a stylesheet is HTTP `400` with `XPST0003` (`XTSE0340` for a pattern).
+- A stylesheet that is not guaranteed streamable is `XTSE3430`.
 - Transform error details begin with the error code.
 - Requests past `PhoenixmlDb:Transform:MaxConcurrentTransforms` (default two per processor, 4 to
   16) are answered `503`.
@@ -220,6 +297,12 @@ Cluster:
 - Migrate each node's database directory and Raft log directory. A node on the new build refuses a
   Raft snapshot sent by a node still on LMDB 0.9.
 - A Raft-enabled server needs API keys and a Raft port different from both client ports.
+- On a Raft node, `CreateContainer` with indexes or `preserve_whitespace = false`, and a read-write
+  `BeginTransaction`, are refused. Create containers by name only and add indexes afterwards.
+- Writes through the REST API need every member of the cluster on this version; until then they are
+  answered `503` `cluster-upgrading`.
+- A node whose store records no applied position, with containers in it and entries in its Raft log,
+  refuses to start. Rebuild it from its peers.
 
 ## Engines: PhoenixmlDb.Xslt and PhoenixmlDb.XQuery
 

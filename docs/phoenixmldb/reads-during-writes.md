@@ -257,24 +257,78 @@ with `errorCode` `NOT_FOUND` and `resourceType` `Document`. The answer carries n
 
 ## gRPC server: transactions
 
-The transactions of `TransactionService.BeginTransaction`, read-only and read-write, have limits
-set under `PhoenixmlDb:Transactions` (`LeaseSeconds`, `MaxLifetimeSeconds`, `MaxOpen`,
-`MaxOpenPerApiKey`; see
+The transactions of `TransactionService.BeginTransaction` have limits set under
+`PhoenixmlDb:Transactions` (see
 [Server Configuration: Transactions](deployment/server-configuration.md#grpc-server-transactions)).
+A read-write transaction holds the database's single write lock while it is open, so it has a lease
+and a lifetime of its own.
 
-- A transaction that no call has used for `LeaseSeconds` is rolled back. A use is a call that names
-  the transaction: a write, a commit, a rollback. `GetTransactionStatus` is not a use.
-- A transaction that has been open for `MaxLifetimeSeconds` is rolled back, used or not.
+- A read-only transaction that no call has used for `LeaseSeconds` (default 30) is ended, and one
+  open for `MaxLifetimeSeconds` (default 300) is ended, used or not.
+- A read-write transaction that no call has used for `WriteLeaseSeconds` (default 5) is rolled back,
+  and one open for `WriteMaxLifetimeSeconds` (default 30) is rolled back, used or not.
+- A use is a call that names the transaction: a read, a write, a commit, a rollback.
+  `GetTransactionStatus` is not a use.
 - One more `BeginTransaction` at `MaxOpen` or `MaxOpenPerApiKey` is answered `ResourceExhausted`,
   and nothing is begun for it: a refused read-write transaction does not wait for the write lock.
 - A transaction whose lease or lifetime ends while a call is in flight on it is rolled back when
   that call has returned; the call completes as it would have. Calls that name the transaction
   afterwards are answered that it is not open.
+- Each transaction the sweep ends is logged as a warning naming its kind, its id, the id of its API
+  key (`(none)` on a server without keys; never the key) and the reason. At most one such warning is
+  written per minute; the others are logged at Debug.
 
-A read-only transaction holds no reader slot and keeps no space from being reused while no call
-reads through it. No gRPC call reads through a read-only transaction: `GetDocument`,
-`ListDocuments` and the query calls read the current state, each as described in
-[What a read returns](#what-a-read-returns) and [Queries](#queries).
+**What waits for the write lock.** While a read-write transaction is open, these wait for the write
+lock. A put, update or delete of a document that names no transaction does not wait.
+
+| Waits for the write lock | At most | Then |
+|---|---|---|
+| read-write `BeginTransaction` | `timeout_ms`, or 30 s when it names none | `success = false`, "Timed out waiting for write lock" |
+| `CreateContainer`, `DeleteContainer`, `RebuildIndex` | 30 s | `success = false`, `error` beginning `WRITE_LOCK_BUSY: `. Nothing is changed; the call can be made again |
+| the rebuild of stale indexes at startup | 30 s for each try | a warning that it is put off; it is tried again after 30 s until it runs or the server stops |
+| the full-text worker | no limit | it indexes once the lock is free |
+
+A container change applied from the Raft log waits with no limit.
+
+**A commit or rollback while another call on the transaction is running.** From the moment
+`CommitTransaction` or `RollbackTransaction` takes the transaction, later calls that name it are
+answered that it is not open.
+
+- A commit waits for the calls already running on it, at most `CommitWaitSeconds` (default 5). What
+  they wrote is part of the commit. If one is still running after that, the commit is refused with
+  `success = false` and `error` beginning `Transaction <id> was not committed`; nothing of the
+  transaction is written, and it is rolled back when that call returns.
+- A rollback answers at once. With a call running, the transaction is rolled back when that call
+  returns, at the latest at the transaction's maximum lifetime. At that deadline it is rolled back
+  with the call still running (a warning in the log), and what the call writes after that is refused.
+- A commit whose caller cancels answers `success = false` with "the call was cancelled. It is rolled
+  back; nothing of it was written", logged at Information.
+
+**Calls that take a transaction.** The writes that take `transaction_id` are part of the
+transaction: `PutDocument`, `UpdateDocument`, `DeleteDocument` and `DeleteMetadata`. In a transaction
+an update by name is a put that overwrites, and an update by id finds the name in the committed state
+first. `UpdateDocument` writes the request's `metadata`, as `PutDocument` does, and refuses a
+malformed entry or a change of a name's kind; nothing is written then.
+
+No call reads through a transaction. `GetDocument`, `ListDocuments` and the query calls read the
+current state, each as described in [What a read returns](#what-a-read-returns) and
+[Queries](#queries). One of them sent with `transaction_id` set is refused with `InvalidArgument` and
+a text that names the call (for `GetDocument`, `ExecuteQuery` and `ExecutePrepared`:
+`success = false` with that text); nothing is read. A read-only transaction holds no reader slot and
+keeps no space from being reused.
+
+On a Raft node, `BeginTransaction` with `read_only = false` is refused; see
+[Cluster Mode](deployment/cluster-mode.md#container-settings-and-transactions-on-a-raft-node).
+
+**Embedded.** An `IWriteTransaction` may be called from several threads. Once its commit has started,
+a write, a rollback or a second commit in it throws `TransactionStateException`, and the commit lands
+whole.
+
+## REST server: conditional writes
+
+A write with `If-Match` compares the ETag and writes in one write transaction, so of two conditional
+writes with the same ETag at most one succeeds. See
+[Server Mode: REST server: documents](deployment/server-mode.md#rest-server-documents).
 
 ## Next Steps
 

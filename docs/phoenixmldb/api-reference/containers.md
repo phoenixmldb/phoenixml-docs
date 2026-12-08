@@ -46,7 +46,7 @@ When the container already exists, the `configure` delegate is not applied; the 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `ValidationMode` | `ValidationMode` | `None` | Stored with the container; not enforced on write today (every stored document must be well-formed XML or valid JSON regardless) |
-| `PreserveWhitespace` | `bool` | `false` | Keep whitespace-only text nodes |
+| `PreserveWhitespace` | `bool` | `true` | Keep every whitespace character. `false` drops indentation (whitespace-only text in element-only content) on store |
 | `DefaultNamespaces` | `Dictionary<string, string>` | Empty | Prefix → namespace URI bindings available to every query on the container |
 | `DefaultMetadataNamespace` | `string?` | `null` | Namespace for unqualified metadata names; `null` uses the engine's application default |
 | `Indexes` | `IndexConfiguration` | Structural index only | Index declarations — see [Index API](indexes.md) |
@@ -106,7 +106,7 @@ An open `IContainer` exposes `Id`, `Name` and `Options`.
 bool deleted = await db.DeleteContainerAsync("temp-data");
 ```
 
-> **Warning:** Deleting a container removes it from the database's catalogue; its documents are no longer reachable through any API. This operation cannot be undone.
+> **Warning:** Deleting a container removes it from the database's catalogue; its documents are not reachable through any API from the delete on. This operation cannot be undone. `PurgeDeletedContainersAsync` removes the deleted container's rows; see [Documents & Storage: Container Operations](../documents-and-storage.md#container-operations).
 
 ## Statistics
 

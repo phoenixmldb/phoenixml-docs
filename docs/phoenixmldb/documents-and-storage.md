@@ -37,15 +37,66 @@ var customers = await db.OpenOrCreateContainerAsync("customers");
 IContainer? archive = await db.OpenContainerAsync("archive");
 ```
 
+#### Container names
+
+A new container's name is refused when it
+
+- is empty or only white space, or begins or ends with white space;
+- holds a control character (U+0000 to U+001F, U+007F to U+009F), a line or paragraph separator
+  (U+2028, U+2029), an invisible character, or an unpaired surrogate. An invisible character is a
+  format character of Unicode category Cf (such as U+200B, U+202E, U+FEFF, U+00AD, or the tag
+  characters U+E0000 to U+E007F) or a Hangul filler (U+115F, U+1160, U+3164, U+FFA0);
+- holds `/` or `\`, or is `.` or `..`;
+- is longer than 511 bytes in UTF-8;
+- begins with `_eps_` (on the servers; see below).
+
+Other names are accepted as written: `urn:example:orders`, `two words`, `ü-straße`. A single emoji is
+accepted. A combined emoji, such as a family emoji, is refused, because U+200D joins its parts.
+
+The rule is checked everywhere a container is created: `DocumentDatabase.CreateContainerAsync`, a
+write batch, REST `POST /api/containers` (`400`), gRPC `CreateContainer` (`success = false`), and a
+dump load, where a dumped name or a rename to such a name is refused before anything is loaded. A
+replicated server checks the rule before the write enters the replicated log, not when it applies
+an entry. The message shows the name with its control characters escaped (`\u001B`). A container
+that already has such a name is still opened, listed and deleted by its exact name.
+
+**Names beginning with `_eps_`** are reserved for the servers' own data: the REST API keeps its
+schemas, stylesheets, document versions and schema bundles in such containers.
+
+- They are not listed by REST `GET /api/containers` or gRPC `ListContainers`.
+- A request that names one is answered as if the container did not exist: `404` from every REST
+  route that takes a container, and "not found" from every gRPC call that takes a container name or
+  id. Nothing in it is read or changed.
+- A client cannot create one: REST `POST /api/containers` answers `400`, and gRPC
+  `CreateContainer` answers `success = false`.
+- The servers' own work, and an administrator's dump, load, backup and restore, keep these
+  containers.
+
+A gRPC call that names a container that does not exist is answered "not found" before anything is
+written, on a replicated server as on a single one.
+
 ### Container Options
 
 | Option | Description | Default |
 |--------|-------------|---------|
 | `Indexes` | Index definitions for the container (see [Indexing](indexing.md)) | None |
-| `PreserveWhitespace` | Keep whitespace-only text nodes in XML documents. When `false`, they are dropped on store | `false` |
+| `PreserveWhitespace` | Keep every whitespace character of XML documents. When `false`, whitespace-only text in element-only content (indentation) is dropped on store; whitespace in mixed content and under `xml:space="preserve"` is kept. A JSON document keeps all of its text whatever this setting is | `true` |
 | `DefaultNamespaces` | Prefix-to-URI bindings available to every query on the container. A query's own `declare namespace` overrides them | Empty |
 | `DefaultMetadataNamespace` | Namespace URI that unqualified metadata names resolve to (see [Metadata](metadata.md)) | `null` |
 | `ValidationMode` | `None`, `WellFormed` or `Schema`. Stored with the container, but storage does not currently act on it: every document is parsed when it is stored, whatever the mode | `None` |
+
+`PreserveWhitespace` is `true` for a container created by the embedded engine
+(`CreateContainerAsync`, `OpenOrCreateContainerAsync`), the gRPC server, a Raft cluster and the REST
+API. A container keeps the option it was created with. To strip indentation, create the container
+with `o => o.PreserveWhitespace = false` (embedded) or `preserve_whitespace = false` (gRPC; refused on
+a Raft node, see [Cluster Mode](deployment/cluster-mode.md#container-settings-and-transactions-on-a-raft-node)).
+Stripping makes documents smaller.
+
+| `<p>a <b>b</b> <i>c</i></p>` | `PreserveWhitespace = true` |
+|---|---|
+| `string(doc(…))` | `a b c` |
+| `serialize(doc(…))` | as written |
+| `<r>` with indented `<e>` children: `string(doc(…))` | `\n  x\n  y\n` |
 
 `DefaultNamespaces` are checked when the container is created: a binding the XQuery compiler would
 reject (an empty prefix, a non-NCName prefix, or one that rebinds a predeclared prefix such as `fn`,
@@ -64,8 +115,33 @@ await foreach (var info in db.ListContainersAsync())
 bool deleted = await db.DeleteContainerAsync("temp-data");
 ```
 
-`DeleteContainerAsync` removes the container's record and returns `false` if there was no such
-container. It does not reclaim the space the container's documents occupy in `data.mdb`.
+`DeleteContainerAsync` returns `false` if there was no such container. It removes the container's
+record and writes a tombstone for it in one write transaction. From its commit the container is not
+found, not listed and not queried, and its name can be created again as a new container that holds
+none of the old documents. `DatabaseStatistics.TotalDocumentCount` and `TotalNodeCount` leave the
+deleted container out from the delete on.
+
+**Purge.** `DocumentDatabase.PurgeDeletedContainersAsync` removes the deleted container's rows: the
+documents with their nodes and metadata, then the index entries of every kind (the full-text
+index's files and queue among them), then the tombstone. Each batch is its own write transaction of
+at most 1,000 documents, 50,000 nodes and metadata rows, or 50,000 index entries, and about 200 ms.
+Another writer gets the write lock between two batches. A purge stopped by a crash or a cancellation
+is continued by the next call. `ContainersAwaitingPurge()` names the containers not purged yet.
+
+- The gRPC server and the REST API host purge at startup, and then every 5 s while a container
+  awaits purge. An embedded application calls `PurgeDeletedContainersAsync` itself.
+- Index entries are removed through the attached index maintenance. A database opened without
+  `EnableIndexing` removes the documents and leaves the container awaiting purge until a purge with
+  indexing runs.
+
+**A `Container` object held from before the delete** refuses writes and reads with
+`ContainerNotFoundException`, also after the name is created again.
+
+**What deletion does to the file.** A delete and a purge make the data unreachable through the
+database. They do not erase it from the file: LMDB keeps freed pages, with their old bytes, in
+`data.mdb` until it reuses them, and the file does not shrink. A backup with compaction
+(`BackupAsync` with `compact: true`, the default) leaves free pages out. The engine does not replace
+the live file with a compacted copy.
 
 ## Documents
 
@@ -96,7 +172,9 @@ await foreach (var doc in container.ListDocumentsAsync("2024/01/"))
 A document name is a relative name inside its container. It is not a location. When a document is
 **written**, the name is refused if it
 
-1. is empty or only white space, or contains a control character U+0000 to U+001F;
+1. is empty or only white space, or contains a control character U+0000 to U+001F or U+007F to
+   U+009F, a line or paragraph separator, an invisible format character or an unpaired surrogate
+   (the characters listed in [Container names](#container-names));
 2. has a segment that is exactly `.` or `..` when split on `/` and `\`;
 3. begins with `/` or `\`;
 4. begins with a drive: one letter and a colon, with or without a separator;
@@ -221,6 +299,35 @@ int stored = await container.PutDocumentsAsync(
 ]);
 ```
 
+**Content rules.** Two kinds of XML document are refused before anything is written:
+
+- **Elements nested more than 2,000 levels deep.** The document element is level 1, and entities
+  count once expanded. The limit is a constant (`DocumentContentRules.MaxElementNesting`); there is no
+  setting. Message: `Document 'deep.xml' is not stored: its elements nest 200000 levels deep, and the
+  limit is 2000 (the document element is 1).`
+- **A reference in the content to an external entity**, which the engine does not read. Message:
+  `Document 'book.xml' is not stored: it refers to external entity 'chap1' (SYSTEM "chap1.xml"),
+  which the engine does not read; storing it would drop that content.` A reference reached through an
+  internal entity is refused too.
+
+A document with an external DTD (`<!DOCTYPE book PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+"docbookx.dtd">`, DITA), an external parameter entity, an internal entity, or an external entity
+that is declared and not used is stored. Content that the check cannot read as XML (not well-formed,
+or past the 1,000,000-character entity limit) is refused with the reader's `XmlException`. JSON is
+not checked. Any other content is read as XML.
+
+Both refusals are a `DocumentContentRefusedException` (an `XmlException`). They are checked where the
+document name rule is: the puts on a container, the puts of a write transaction (at the put), a write
+batch (`WriteBatchRefusedException` with the refusal inside; nothing of the batch is written), a
+replicated put or update (before the command enters the log), and each document of a dump load (that
+document fails; the load goes on). The gRPC put, update and bulk put answer `success = false` with
+the text. The REST API answers `400` `VALIDATION_ERROR`.
+
+On a thread with a small stack (1 MB or less), a document within the limit can fail to parse. It is
+then that document's failure, with the message `Document 'x.xml' is not stored: it could not be
+parsed on this thread's stack; its elements nest 2000 levels deep.` A dump load reports it and goes
+on.
+
 `DocumentOptions` has three properties: `ContentType` (`Xml` or `Json`; when `null`, content starting
 with `{` or `[` is treated as JSON and everything else as XML), `Overwrite` (default `true`), and
 `Metadata`, an initial set of metadata values stored atomically with the document.
@@ -250,7 +357,9 @@ if (await container.DocumentExistsAsync("product.xml"))
 ```
 
 `GetContentAsync` reassembles the document from its stored nodes, so the text that comes back is a
-fresh serialization, not the original bytes. `GetContentStreamAsync` serializes the whole document
+fresh serialization, not the original bytes. A carriage return in text is written as `&#xD;`, so an
+XML parser reads it back as a carriage return. The same holds for gRPC `GetDocument`, REST
+`GET …/content`, copies in a write batch and a dump. `GetContentStreamAsync` serializes the whole document
 into memory and returns a read-only stream over it.
 
 Each read returns one committed version of the document, whole, also while the document is
@@ -327,28 +436,80 @@ Inside a container query, `doc('name.xml')` resolves a document of the same cont
 
 ### Once per document or once over the container
 
-A container query is evaluated in one of two ways:
+A container query is evaluated in one of three ways:
 
 - **Once per document**, with that document as the context item, the answers concatenated in
-  document order: a query that does not read `fn:collection()`, and a query that reads it but whose
-  every answer depends on one document at a time (`collection()/book[price > 15]/title`).
-- **Once over the container**, with `fn:collection()` returning every document: any other query that
-  reads `fn:collection()`. That is an aggregate (`count`, `sum`, `string-join`, `distinct-values`,
-  …), an `order by` or `group by`, a positional filter over the collection
-  (`(collection()/book)[last()]`), or a shape the engine cannot prove to depend on one document at a
-  time.
+  document order:
+  - a query that reads the context item and not `fn:collection()` (`/book`, `./title`,
+    `sum(//price)`, `position()`);
+  - a query that reads `fn:collection()` and not the context item, when its every answer depends on
+    one document at a time (`collection()/book[price > 15]/title`). There `fn:collection()` returns
+    the current document;
+  - a query that reads both the context item and the default collection (`fn:collection()` or
+    `fn:uri-collection()` with no argument, or with `()`). There `fn:collection()` returns every
+    document of the container (those the server's document-name filter shows), wherever it is
+    written in the query.
+- **Once over the container**, with `fn:collection()` returning every document and no context item:
+  any other query that reads `fn:collection()` and not the context item. That is an aggregate
+  (`count`, `sum`, `string-join`, `distinct-values`, …), an `order by` or `group by`, a positional
+  filter over the collection (`(collection()/book)[last()]`), or a shape the engine cannot prove to
+  depend on one document at a time.
+- **Once, with no context item**: a query that reads neither the context item nor `fn:collection()`
+  (`1 + 1`, `"hello"`, `current-dateTime()`). It has a single answer.
 
-A query that reads neither the context item nor `fn:collection()` (`1 + 1`, `"hello"`) is also
-evaluated once per document: on a container of three documents `1 + 1` returns `2` three times, and on
-an empty container it returns nothing. An empty container still compiles and checks the query, so an
-error in it is raised as it would be on a populated container (`$undeclared` → `XPST0008`, a syntax
-error → `XPST0003`, a query over a limit → its `PHXQL` code).
+| Query (three documents `d1.xml` to `d3.xml`, one `book` each, titles `t1` to `t3`, prices 10, 20, 30) | Answer |
+|---|---|
+| `1 + 1` | `2` |
+| `1 instance of xs:integer` | `true` |
+| `count(doc('d1.xml')//*)` | one count |
+| `doc('d1.xml') ! name(.)` | one name |
+| `/book/title/string()` | `t1 t2 t3` |
+| `count(collection())` | `3` |
+| `collection()/book/price/string()` | `10 20 30` |
+| `/book[some $b in collection()/book satisfies $b/price > 25]/title/string()` | `t1 t2 t3` |
+| `/book/(title/string(), count(collection()))` | `t1 3 t2 3 t3 3` |
+| `count(collection()) + count(/book)` | `4 4 4` |
 
-In the evaluation once per document, `fn:collection()` returns only the current document. In the
-evaluation once over the container there is no context item: a query that starts from the context
-item (`/book`, `./title`) and also reads `fn:collection()` where the evaluation over the container is
-required raises `XPDY0002` ("the context item is absent"). Write such a query from the collection
-(`collection()/book`), not from the context item.
+**What reads the context item.** A query reads the context item when it uses `.`; a path that starts
+at the context item, rooted (`/book`, `//title`) or starting with an axis step (`title`, `./price`);
+a unary lookup (`?key`); or a context-defaulting function (`position()`, `last()`, `string()`,
+`name()`, `fn:id($x)`, …). This counts in the query body, in a prolog variable or `context item`
+declaration initializer, and in an imported library module's variable that the query reaches.
+
+- A context read inside a **function body** does not count: a function body has no caller focus.
+- Navigation that starts somewhere else does not count: a path, `!` map or filter that starts at
+  `doc('…')`, a variable or a function result (`doc('d1.xml')//*`, `$x//text()`,
+  `doc('d1.xml')[1]`) takes its focus from those items. It is judged by where it starts:
+  `doc(string(.))//a` reads the context item.
+- Other expressions are judged by their parts: type expressions (`instance of`, `treat as`,
+  `castable as`, `cast as`), `order by`, `group by`, `count` and window clauses, `switch`,
+  `typeswitch`, `try`/`catch`, quantified expressions, lookups, constructors and updates.
+- The engine is conservative. A query that it cannot prove free of the context item is evaluated
+  once per document. A `declare context item`, a reference to a focus function (`name#0`,
+  `root#0`), `fn:function-lookup` and an inline function (its body is not examined) keep a query
+  per document.
+
+A call that names a document (`collection('d1.xml')`, or a computed argument) is resolved as
+`fn:doc()` resolves it, and does not change how the query is evaluated. In the evaluation once over
+the container there is no context item: a query that reads the context item only in a way the
+engine cannot prove (an inline function called with it, for example) and needs the whole container
+raises `XPDY0002`.
+
+**An empty container.** On a container with no document (or none the server's document-name filter
+shows):
+
+- A query that reads the context item answers nothing: it has no document to be its context.
+- A query over `fn:collection()` that does not read the context item answers as over an empty
+  collection: `count(collection())` is `0`, `empty(collection())` is `true`, `exists(collection())`
+  is `false`, and `(count(collection()), "end")` is `0`, `"end"`. Over a container the default
+  collection always exists, so `fn:collection()` does not raise `FODC0002`.
+- A query that reads neither answers once: `1 + 1` is `2`.
+
+An empty container still compiles and checks the query, so a compile-time error is raised as it
+would be on a populated container (`$undeclared` → `XPST0008`, a syntax error → `XPST0003`, a query
+over a limit → its `PHXQL` code). A run-time error in a query that is evaluated there is raised too:
+`1 div 0` → `FOAR0001`, `fn:error()` → `FOER0000`, `fn:doc('d0.xml')` for a document that is not
+there → `FODC0002`.
 
 A query reads the collection wherever `fn:collection()` is written in it, and inside an imported
 module function or variable it reaches. That includes `fn:collection()` written only inside:
@@ -437,7 +598,14 @@ await foreach (var name in container.QueryAsync("""
 ```
 
 The document keeps `ContentType.Json`, but `GetContentAsync` returns the stored XML representation,
-not the original JSON.
+not the original JSON. So do `ContainerReadExtensions.ReadDocumentAsync` and `ReadContentAsync`. The
+REST API and the gRPC server answer with JSON text; see
+[JSON Storage](json-support/json-storage.md#reading-json-back).
+
+A JSON document's strings and keys keep every character, in every container: a carriage return
+(`"a\rb"`, `"a\r\nb"`) is stored and read back, and a whitespace-only string (`" "`, `"\t"`) is
+stored whatever the container's `PreserveWhitespace` is. The XML form of a JSON document has no text
+but its strings and numbers.
 
 ### JSON to XML Mapping
 
@@ -668,6 +836,106 @@ A database can also restore itself when it opens: set `RestoreFromPath`, `Restor
 `RestoreFromStream` in `LmdbStorageOptions`, and the backup is restored when `data.mdb` is missing or
 empty (or always, with `RestoreOverwrite = true`). `DocumentDatabase.ListBackups(directory)` lists the
 `*.mdb` files in a directory, newest first.
+
+### Portable dump and load
+
+A dump is a portable copy of the database's content, independent of the storage format.
+`DocumentDatabase.DumpAsync(Stream, DumpOptions?, CancellationToken)` writes one, and
+`DocumentDatabase.LoadDumpAsync(Stream, LoadDumpOptions?, CancellationToken)` loads one.
+
+```csharp
+await using (var output = File.Create("./db-dump.tar.gz"))
+{
+    DumpReport dump = await db.DumpAsync(output);
+}
+
+await using var input = File.OpenRead("./db-dump.tar.gz");
+LoadDumpReport load = await other.LoadDumpAsync(input);
+```
+
+**What a dump holds.** A dump is a gzip-compressed tar. It holds each container's options, index
+definitions and `created` and `modified` times, each document's content, and a JSON record of each
+document's times and metadata.
+
+- Every container, or those named in `DumpOptions.Containers` (each must exist; a missing name is
+  refused before anything is written), and their documents, or those whose names begin with
+  `DumpOptions.Prefix`.
+- XML is written as `GetContentAsync` returns it. A JSON document is written as JSON, with its
+  members in stored order and its numbers as stored.
+- Metadata is written with its exact XSD type and lexical form, including the offset of an
+  `xs:dateTime`, the fraction of a second of an `xs:time`, and the `xs:float` type.
+- Not in a dump: ids, index contents, and the metadata names the engine computes (`size`,
+  `node-count`, …).
+- On a replicated node, the dump names the index of the last applied Raft entry.
+
+**One moment.** By default a dump reads the database in one read transaction: it is the database as
+it was when the dump began. It counts as one of the `MaxReadTransactions`, and space written after it
+began is not reused while it runs. `DumpOptions.PerContainerSnapshot` reads each container in a
+transaction of its own; a container deleted before its turn is listed as `missing` in the trailer
+and in `DumpReport.Missing`. `DumpOptions.MaxSnapshotLifetime` limits how long a dump's read
+transaction lasts; reaching it fails the dump with `DumpSnapshotEndedException`.
+
+**Integrity.** Each tar entry carries the SHA-256 of its data. The last entry, `phxdump-end.json`,
+holds the counts and a hash of the list of entries. The hashes find damage and truncation; they are
+not a signature. A dump that fails or is cancelled stops inside the gzip stream, so gzip and tar
+report it as incomplete, and the exception that failed the dump is thrown.
+
+**Paths.** Each document is a file under `containers/<container>/documents/<name>`, and the dump
+extracts with `tar -xzf` (`--warning=no-unknown-keyword` quietens GNU tar). The real names are in the
+entries' PAX attributes. A name that cannot be a path (`..`, a backslash, a control character, a
+segment over 255 bytes, or a name under another document's name, such as `a` and `a/b`) gets a
+neutral path, numbered by position; compare dumps by the names in the attributes. On file systems
+that fold case, extraction can merge names that differ only in case.
+
+**Loading.** `LoadDumpAsync` creates each dumped container with its options and index definitions,
+and writes its documents with their content, metadata, and their dumped `created` and `modified`
+times. A database loaded from a dump and dumped again gives the same dump, apart from the manifest's
+time and engine version and the containers' own times.
+
+| `LoadDumpOptions` | Effect |
+|---|---|
+| `Merge` | Load into a container that exists. Its options must agree with the dumped ones; otherwise the load is refused, naming the first difference (`options.preserveWhitespace`, …). Without `Merge`, a container that exists is refused. |
+| `UseExistingOptions` | With `Merge`, load into the container as it is. |
+| `ExistingDocuments` | A document that exists is a failure in the report (`Fail`, the default; the load goes on), kept (`Skip`), or replaced (`Overwrite`). A replacement keeps the dumped `created`; its `modified` is the dumped one or the time of the load, whichever is later. |
+| `Containers` | Load only the named dumped containers. The others are still read and checked. A name the dump lacks is refused. |
+| `Renames` | Load a dumped container under another name. Two that would load into one container are refused. A rename that matches nothing is named in `LoadDumpReport.Warnings`. |
+| `PartialOk` | Load what is intact. A damaged document or container is a failure in the report, and a dump that ends early is loaded up to where it ends. `LoadDumpReport.Complete` says whether the whole dump was read and found intact. |
+| `MaxEntryBytes` | The most one entry may declare (default 32 MB). |
+| `MaxTotalBytes` | The most the whole dump may decompress to (no limit by default). |
+
+- **Checks.** Every entry's hash, the names against the attributes, the order of the entries, the
+  trailer's count and entry-list hash, and the format version (a newer one is refused) are checked.
+  The trailer is required. When the stream can seek, the whole dump and the containers are checked
+  first, so a damaged dump or a refused container writes nothing. When it cannot (a pipe, a network
+  stream), the checks run as the load reads.
+- **A dump from anyone.** Every tar header is read before the tar reader sees it: only PAX regular
+  files pass, an entry may declare at most `MaxEntryBytes` and a PAX header at most 64 KB. A PAX
+  header may not carry a `size` or `GNU.sparse.*` record, and after the first zero block there may
+  only be zeros.
+- **A document over 32 MB.** `DumpReport.Warnings` names each document over the default load limit,
+  with the `MaxEntryBytes` that loads it (`DumpReport.LargestEntryBytes` is the largest entry). A
+  load refused for one names the document and the size to give.
+- **Times** in a record (`created`, `modified`) and `xs:dateTime` metadata values are read in any
+  `xs:dateTime` form: the fraction optional and of any length (cut at 100 nanoseconds), `Z`, an
+  offset, or no zone. Record times are kept as UTC; a time with no zone is UTC. An `xs:time` value is
+  read with or without its fraction. `24:00:00`, an `xs:time` with a zone, and anything but ASCII
+  digits are refused.
+- **Batches.** Documents are written in transactions of up to 1,000 documents or 8 MB of content. A
+  load is not one transaction: a load that stops keeps the batches it committed
+  (`DumpLoadException.Progress`, `LoadDumpReport.LastCommitted`). Loading the same dump again with
+  `Merge` and `ExistingDocumentPolicy.Skip` finishes it.
+- **A document that fails** (XML or JSON that does not parse, a refused name or content, a document
+  that exists, conflicting metadata) is left out alone and named in the report. The store's own
+  failure (full, closed), or any other error, stops the load with `DumpLoadException`.
+- **Not on a cluster node.** A database that the Raft state machine applies to refuses a load. So
+  does a standalone database restored from a cluster node's backup, or copied from its store, with
+  its own message.
+- **The report** names the containers loaded (created or merged), the counts loaded and skipped, the
+  batches, each failure, the dump's scope (`IsPartialDump`), and the time taken.
+- Indexes are maintained as for any put, and the full-text queue drains in the background.
+
+The gRPC server offers dump and load to admin keys; see
+[Server Mode: Dump and load over gRPC](deployment/server-mode.md#dump-and-load-over-grpc).
 
 ### Offline Backup
 

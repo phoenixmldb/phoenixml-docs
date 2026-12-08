@@ -236,8 +236,8 @@ includes the ones below it.
 A credential without the level a route needs gets `403`. When `Auth:RequireAuthentication` is
 `false`, an anonymous caller gets `401` on any write or admin route.
 
-Queries and transformations are `read` routes: updating XQuery expressions aren't applied to
-stored documents, and XSLT has no path that writes to the database.
+Queries and transformations are `read` routes: a query that updates a stored document is refused
+with `XUST0002`, and XSLT has no path that writes to the database.
 
 ## Resource Access
 
@@ -261,8 +261,8 @@ of `Permission`:
 | `admin` | everything in `write`, plus backup, restore and shutdown |
 
 An entry with no `Scopes` gets `read` and `write`. Queries run with the `read` scope.
-Updating expressions (XQuery Update Facility) are not applied to stored documents; use the
-document APIs to write. Clients send the key as gRPC metadata,
+A query that updates a stored document is refused with `XUST0002`; use the document APIs to
+write. Clients send the key as gRPC metadata,
 `authorization: Bearer <key>`. A wrong key gets `Unauthenticated`. A valid key without the scope a
 call needs gets `PermissionDenied`.
 
@@ -293,8 +293,14 @@ certificate, and needs no API key.
   `QUERY_LIMIT_API_KEY`. A read refused at a reader limit is `503` with `errorCode` `READER_LIMIT`
   and `setting` with the key of the limit. See
   [Reads During Writes](../reads-during-writes.md#queries).
+- **Query compilation bounds.** A query over `MaxQueryTextLength`, `MaxQueryDepth`,
+  `MaxQueryNodes`, `MaxPathSteps` or `MaxArrowCount` is `400`, with a message that names the setting.
+  See [Server Configuration: Queries](server-configuration.md#rest-server-resource-limits).
 - **A document deleted during a request** that reads it again is `404` with `errorCode` `NOT_FOUND`
   and `resourceType` `Document`.
+- **A request its caller cancelled** is answered `499` and logged in one line at Information; the
+  stack trace is logged at Debug only. A cancellation that is not the caller's (the client is still
+  waiting) is answered `500` and logged at Error.
 
 ### REST server: transformations
 
@@ -309,6 +315,7 @@ registration, update and validation.
 | Registration or update of such a stylesheet | HTTP `400`, `detail` beginning `Invalid stylesheet: XPST0003: ` |
 | `POST /api/transform/stylesheets/validate` | HTTP `200`, the error listed in `errors` |
 | Pipeline with `ContinueOnError` | HTTP `200`, the step's `error` begins with the code |
+| Nested past `PhoenixmlDb:Transform:MaxSourceNesting` | HTTP `400`, `errorCode: "TRANSFORM_ERROR"`, `detail` beginning `The source document nests elements more than 2000 deep; `, or `The stylesheet`, `A stylesheet module`, or `FODC0002: Cannot read '…': It nests` for a document the stylesheet loads (for which `doc-available` answers `false`) |
 | Past `PhoenixmlDb:Transform:MaxExecutionTimeSeconds` | HTTP `504`, `errorCode: "TRANSFORM_TIMEOUT"` |
 | Past the concurrency limits (`MaxConcurrentTransforms`, `MaxAbandonedTransforms`) | HTTP `503`, `errorCode: "TRANSFORMS_UNAVAILABLE"` |
 
@@ -336,6 +343,169 @@ library.
 - `POST /api/v1/schemas` answers `201` with the schema info.
 - A document nested more than 1024 elements deep is a validation error.
 
+**Schemas and bundles are kept in the database.** A schema registered through `/api/v1/schemas`
+survives a restart, and on a cluster every node has it. A document can be validated against it by
+name (`registeredName`, `X-Schema-Name`, or an `xs:import` / `xs:include` location) on any node. The
+same holds for which schema bundles are loaded (`/api/v1/schemas/bundles/{id}/load`, `/unload`): a
+loaded bundle's schemas (`{bundleId}:{name}`) are read from its stored archive on every node.
+
+- Registering or deleting a schema and loading or unloading a bundle are writes. On a cluster only
+  the leader accepts them; a follower answers `503` with the `PhoenixmlDb-Leader` header.
+- A schema whose stored form would be over 32 MiB is refused with `413`: a little under 24 MiB of
+  schema, less with a long name or description. Nothing is written.
+- A name that begins with a bundle's id and a colon (`dita-1.3:…`) is refused with `400`. While a
+  bundle is loaded, a name under its id is looked up in the bundle only. Other names may hold colons
+  (`urn:example:topics`). A name with a character XML cannot hold (a control character other than
+  tab and line breaks, a lone surrogate) is refused with `400`.
+- `GET /api/v1/schemas` lists the registered schemas, then the loaded bundles' schemas, in no
+  particular order within each.
+- `DELETE /api/v1/schemas/{bundleId}:{name}` answers `404`. Unload the bundle instead.
+- A bundle archive is stored as chunk documents and a manifest that names them. Chunks that an
+  interrupted upload left, and that no manifest names, are removed once they are an hour old: after
+  the startup bundle import, and on a cluster on the leader each time it becomes leader and every 30
+  minutes while it leads.
+- A loaded bundle is served only from the archive it was loaded from. If the archive is replaced,
+  the bundle is unloaded; load it again to use the new archive. A load record that does not match the
+  stored archive, or cannot be read, is listed as not loaded (`isLoaded: false`).
+- A load or unload that other writers changed three times while it ran answers `409`, and changes
+  nothing; send it again. Two uploads of one archive at once can make each other write their chunks
+  again; an upload that loses five times in a row answers `409`.
+- Loading a bundle whose archive is in neither the database nor the bundle folder answers `500`,
+  with a message that names the bundle id.
+
+**DTD.** A document is validated against the DTD of the request. Its DOCTYPE's system or public
+identifier is served that DTD. A document without a DOCTYPE, or with one that names no DTD, is
+validated as if it declared its root element with that DTD.
+
+- A document with an internal subset (`<!DOCTYPE r [ … ]>`) is invalid, `DTD_ERROR`.
+- The DTD's own external entities are schema locations.
+- Entities expand to at most 1,000,000 characters; past it the document is invalid.
+- A DTD is read whole when it is registered or checked (`/api/schemas/validate-schema`). One that does
+  not parse is refused with `The DTD does not parse: …`.
+- An error text does not name where a file the DTD refers to is: a `file:` URI in the message is
+  replaced by `(a file the DTD refers to)`.
+
+**RELAX NG** (XML syntax). A document is valid only when the schema matches it whole.
+
+- Implemented: `grammar`, `start`, `define` (with `combine`), `div`, `ref`, `element`, `attribute`,
+  `group`, `interleave`, `choice`, `optional`, `zeroOrMore`, `oneOrMore`, `mixed`, `list`, `text`,
+  `empty`, `notAllowed`, `value`, `data` (with `except`) with the built-in `string` and `token` and
+  the XML Schema datatypes, and the name classes `name`, `anyName`, `nsName`, `choice` and `except`.
+  Elements of other namespaces in a schema are annotations and are ignored.
+- Refused when the schema is compiled (`400` at `POST /api/schemas`; every validation with it is
+  invalid, `RNG_ERROR`): `include`, `externalRef`, `parentRef`, a nested `grammar`, `param`, another
+  `datatypeLibrary`, an unknown datatype, a `ref` that no `define` names, a grammar without `start`, a
+  reference that recurses outside an element, patterns nested more than 1,000 deep counting through
+  references, and content RELAX NG does not allow.
+- A document with an internal subset is invalid, `RNG_INTERNAL_SUBSET`. An external DOCTYPE that
+  names no subset is read but resolves nothing.
+- An invalid document has one error, `RNG_INVALID`, with the path and line of the element where the
+  schema stops matching, and the element names expected there: at most 20, then `and N more`.
+- One validation checks at most 200,000 patterns, 2,000,000 steps and 1,000,000 remembered
+  derivatives; past any of them the document is invalid (`RNG_ERROR`). A recursion too deep for the
+  thread's stack is `RNG_ERROR`. A cancelled request stops the validation.
+
+**Schematron.** The validator reads ISO Schematron (`http://purl.oclc.org/dsdl/schematron`) with the
+`xslt` query binding (XPath 1.0), and writes SVRL in `http://purl.oclc.org/dsdl/svrl`.
+
+- Implemented: `sch:ns`; `sch:let` with `@value` in the schema, a pattern or a rule; `sch:pattern`;
+  `sch:rule`; `sch:assert` and `sch:report`, whose text can hold `sch:name`, `sch:value-of`,
+  `sch:emph`, `sch:dir` and `sch:span`. Every pattern checks every node; within a pattern a node is
+  checked by the first rule whose context it matches. `sch:title`, `sch:p` and `sch:diagnostics` are
+  read and ignored. `sch:include` is replaced by the referenced document's top-level element.
+- Refused when the schema is compiled (`POST /api/schemas` answers `400`; `POST /api/v1/schemas`
+  stores the schema, and every validation with it is invalid with that text): a root that is not
+  `sch:schema` in the ISO namespace (`dml` and `ascc` schemas included); a `queryBinding` other than
+  `xslt`; `sch:extends`, `sch:phase`, `sch:param` and any other Schematron element; an abstract
+  pattern or rule; `is-a`; a pattern's `documents`; `defaultPhase`; a schema with no `sch:rule`; a
+  rule with no `sch:assert` or `sch:report`; an element of another namespace inside a pattern or a
+  rule; an expression that is not an XPath 1.0 expression by itself; a `let` whose value refers to a
+  variable.
+- A schema without `queryBinding` uses the `QueryBinding` validation option, default `Xslt1`.
+  `Xslt2` and `Xslt3` are refused.
+- The `phase` option: empty, `#ALL` or `#DEFAULT` checks every pattern; another phase is a validation
+  error.
+- A failed assert, and a report that fires, is an error unless its role is `warning` or `info` (a
+  report without a role is `info`). A `warning` or `info` finding is reported and does not make the
+  document invalid. Each finding names its pattern id (`pattern`), rule context (`ruleContext`), id,
+  test and location (`/notes[1]/note[2]`, `/@code` for an attribute, `/text()[2]` for a text node,
+  `/` for the document node).
+- Limits of one validation: at most `MaxErrors` findings (default 100, 1 with `StopOnFirstError`, at
+  most `PhoenixmlDb:Validation:MaxErrorsCeiling`), then the warning `SCHEMATRON_LIMIT`; at most
+  `Timeout` (default 1 minute), also in the middle of one expression; SVRL of at most 10,000,000
+  characters (past it: invalid, fatal `SCHEMATRON_OUTPUT_LIMIT`, no SVRL); node string values read
+  of at most 100,000,000 characters in total (past it: invalid, fatal `SCHEMATRON_VALUE_LIMIT`, no
+  SVRL). A text of the SVRL longer than 4096 characters is cut and ends with `… [truncated]`. A
+  cancelled request stops the validation.
+- A compiled schema is cached with its includes, so a changed include is compiled again.
+
+### REST server: indexes
+
+- `POST /api/containers/{containerId}/indexes/rebuild` rebuilds the container's indexes from this
+  server's own documents, and is not sent to the other servers of a cluster. It answers `202` with
+  `{ "containerId": "…", "message": "The indexes of container '…' were rebuilt on this server." }`.
+- `POST /api/containers/{containerId}/indexes` answers `409` when the container, as the server reads
+  it, already has a different index on the same target. If another add on that target lands between
+  that read and the write, this add is skipped, and the answer is `200` with the container as it is,
+  showing the other definition.
+- `DELETE /api/containers/{containerId}/indexes/{indexName}` takes the name as `GET …/indexes` lists
+  it. A metadata index is named by its EQName: the built-in tags index is `metadata:Q{}tags`. Dropping
+  a full-text index removes the definition at once and answers `200`; the Lucene index is removed in
+  the background. An index that was dropped meanwhile answers `200` (no change). An index that the
+  container does not have when the request is read answers `404`.
+- An index pattern that is not a [path pattern](../indexing.md#path-patterns) is `400`, on container
+  create and on index add.
+
+### REST server: documents
+
+- **Conditional writes.** `PUT /documents/{id}`, `PUT /documents/{id}/content`,
+  `DELETE /documents/{id}` and `POST /documents/{id}/versions/{version}/restore` take an optional
+  `If-Match` header with the document's ETag. The comparison and the write are one write
+  transaction: the write is made only if the document is, at its commit, the version whose ETag was
+  compared. Otherwise the answer is `412`. Of two conditional writes with the same ETag sent at the
+  same time, at most one succeeds.
+- **One transaction per request.** Everything a request writes is in one transaction: for an update,
+  the version kept of the prior content (when the container keeps versions), the content, the
+  properties and the tags; for a delete, the delete and the removal of the version history; for a
+  restore, the version kept and the content. A reader sees all of it or none of it. The checks made
+  before the write (tag conflict, metadata limits, size and schema checks) read the document and the
+  container as they were before the transaction.
+- **The ETag is computed from the content only.** `If-Match` does not protect a document's properties
+  or tags.
+- A request that finds the document changed 5 times in a row answers `409` with `errorCode`
+  `CONFLICT`. One that waits 30 s for the database's write lock answers `503` with `errorCode`
+  `WRITE_LOCK_BUSY`. Nothing is changed in either case. A restore's answer carries the `ETag` header.
+- **JSON documents** are answered as JSON text, and restoring a JSON version stores JSON. See
+  [JSON Storage: Reading JSON back](../json-support/json-storage.md#reading-json-back).
+- A document nested more than 2,000 levels deep, or one that refers to an external entity, is `400`
+  `VALIDATION_ERROR`; see [Documents & Storage](../documents-and-storage.md#storing-documents).
+- Container names that begin with `_eps_` are reserved; see
+  [Container names](../documents-and-storage.md#container-names).
+
+### The REST API on the gRPC server
+
+The gRPC server also serves the REST API, on its TLS port (`PhoenixmlDb:Endpoints:HttpsPort`) only,
+with the gRPC server's API keys (`PhoenixmlDb:Auth`, sent as a Bearer token; scopes `read`, `write`
+and `admin`).
+
+- **Every write is replicated** on a cluster: one request is one `WriteBatch` command in the Raft log.
+  Storing a schema bundle is the exception: one command per chunk, then one for the manifest.
+- **Only the leader accepts writes.** A follower answers `503` with the leader in the
+  `PhoenixmlDb-Leader` header, before it reads anything. Nothing was written; send the request to that
+  node.
+- **Other `503` answers**, by `errorCode`: `outcome-unknown` (the write may still apply; check before
+  you send it again); `cluster-upgrading` (a member of the cluster runs a version that cannot apply
+  `WriteBatch`; nothing was written; upgrade every node before you write through this API);
+  `raft_needs_upgrade`, `raft_apply_failed`, `raft_committed_entry_missing` (this node has halted and
+  refuses reads, queries and writes until it is repaired or rebuilt); `WRITE_LOCK_BUSY` (Raft
+  disabled: creating a container or changing its metadata waited 30 s for the write lock; nothing was
+  changed; try again).
+- **`413`** for a document over 32 MB or a command over 40 MB.
+- **Reads are node-local** and not linearizable.
+- Per-container permissions are not available on this API.
+- One API key's concurrent-query limit is counted separately for gRPC and for this API.
+- `XrxServer:*` keys have no effect.
+
 ### gRPC server
 
 - For a coded query error, `error` begins with the code (`XQST0059: …`). Unary calls answer
@@ -349,6 +519,40 @@ library.
 - `PutDocument` and `UpdateDocument` answer a refused document name with `success = false` and
   `error` beginning `INVALID_DOCUMENT_NAME: `. `BulkPutDocuments` lists it in the per-document
   `errors`. See [the name rule](../documents-and-storage.md#the-name-rule).
+- A query over a [query compilation bound](server-configuration.md#rest-server-resource-limits) is
+  answered `InvalidArgument` with a message that names the setting.
+- A query its caller cancelled (`ExecuteQuery`, `ExecuteQueryStream`, `ExecutePrepared`) is answered
+  `Cancelled` and logged at Information. The query time limit is `DeadlineExceeded`.
+- `CreateContainer`, `DeleteContainer` and `RebuildIndex` wait at most 30 s for the write lock, then
+  answer `error` beginning `WRITE_LOCK_BUSY: `. Nothing is changed; the call can be made again.
+- `RebuildIndex` acts on the node that receives the call.
+- `GetDocument` and `BulkGetDocuments` answer a JSON document with JSON text; see
+  [JSON Storage](../json-support/json-storage.md#reading-json-back).
+- `MaxReceiveMessageSize` is enforced on the decompressed size of a compressed message, while it is
+  decompressed. A request over it is refused with `RESOURCE_EXHAUSTED`. The gRPC default is 4 MB.
+
+### Dump and load over gRPC
+
+`AdminService.Dump` and `AdminService.LoadDump`; in the client library,
+`client.Admin.DumpAsync(Stream, DumpRequestOptions?)` and
+`client.Admin.LoadDumpAsync(Stream, LoadDumpRequestOptions?)`. The dump format and the load options
+are described in [Documents & Storage: Portable dump and load](../documents-and-storage.md#portable-dump-and-load).
+
+- Both need an admin-scoped key.
+- A dump is sent as the engine writes it, 64 KiB a message. The last message carries the summary
+  (`DumpSummary`: containers, documents, entries, snapshot, applied Raft index, missing containers,
+  bytes, time). A load is read as it arrives: the first message carries the options, and every
+  message carries data.
+- A load over gRPC is checked as it is read: a dump refused part-way keeps the batches it committed.
+  The error is `FailedPrecondition` (in the client, `PhoenixmlDumpLoadException`), and says how many
+  documents were kept (`Loaded`, from the `phoenixml-dump-loaded` trailer). Loading the dump again
+  with `Merge` and `DumpExistingDocuments.Skip` finishes it.
+- A client that goes away cancels the call. A dump stops at its next entry. A load stops between
+  documents, keeps its committed batches, and is answered `Cancelled`.
+- The limits are in [Server Configuration: dump and load](server-configuration.md#grpc-server-dump-and-load).
+  A dump with no read slot left is refused `ResourceExhausted`.
+- On a Raft node a load is refused (`FailedPrecondition`). A dump is allowed and names the Raft index
+  it read at.
 
 ## TLS
 
