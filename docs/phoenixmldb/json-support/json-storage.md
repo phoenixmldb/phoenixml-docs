@@ -86,20 +86,45 @@ the document again to keep those characters.
 
 ## Reading JSON back
 
-The embedded API returns the stored XML form: `IDocument.GetContentAsync`,
-`ContainerReadExtensions.ReadDocumentAsync` and `ReadContentAsync`. Use `xml-to-json()` in a query
-for JSON text, as above.
-
-The servers answer with JSON text, turned back from the stored form as a dump does: members in
-stored order, numbers as stored.
+By default the embedded API returns the stored XML form: `IDocument.GetContentAsync`,
+`ContainerReadExtensions.ReadDocumentAsync` and `ReadContentAsync`. The servers answer with JSON text
+by default, turned back from the stored form as a dump does: members in stored order, numbers as
+stored. Every route can give either form; the XML form is the stored form, exactly as the embedded
+API returns it.
 
 | Server | Routes that answer with JSON text |
 |---|---|
-| XRX web API (XRX Server and EPS Server) | `GET …/documents/{docId}` (`Content`, `Format: Json`); `GET …/documents/{docId}/content` (`application/json`); `GET …/documents/{docId}?version=N` of a version kept from a JSON document; the answers of `POST …/documents`, `PUT …/documents/{docId}` and `PUT …/documents/{docId}/content`; the `Content-Length` of `HEAD …/documents/{docId}` |
+| XRX web API (XRX Server and EPS Server) | `GET …/documents/{docId}` (`Content`, `Format: Json`); `GET …/documents/{docId}/content` (`application/json`); `GET …/documents/{docId}?version=N` of a version kept from a JSON document; the answers of `POST …/documents`, `PUT …/documents/{docId}`, `PUT …/documents/{docId}/content` and `POST …/documents/{docId}/versions/{version}/restore`; the `Content-Length` of `HEAD …/documents/{docId}` |
 | gRPC server | `GetDocument`, `BulkGetDocuments` |
 
-- The ETag of a JSON document is computed from the stored form.
-- A transformation whose source is a stored JSON document sees the XML form.
+### Choosing the form
+
+| Where | How | Values |
+|---|---|---|
+| XRX web API, routes that answer with a document envelope (all above but `…/content`) | Request header `X-Json-Content-Form` (`Accept` chooses how the envelope itself is serialized) | `json` (the default, also when the header is absent) or `xml`, in any case. Any other value is `400`, and nothing is read or written. `HEAD` honours it too (`ETag`, `Content-Length`) |
+| XRX web API, `GET …/documents/{docId}/content` | `Accept` | `application/xml` or `text/xml` preferred over `application/json` (by quality, then order) answers the XML form with that media type. `application/json`, `*/*`, no `Accept`, or none of the three answers JSON text as `application/json` |
+| gRPC `GetDocument`, `BulkGetDocuments` | Field `json_form` (enum `JsonContentForm`) on `GetDocumentRequest` and `BulkGetRequest` | `JSON_CONTENT_FORM_UNSPECIFIED` (unset) and `JSON_CONTENT_FORM_JSON` answer JSON text, `JSON_CONTENT_FORM_XML` the XML form. An unknown value is refused (`InvalidArgument` text in `error`; nothing is read). The `output_format` field is not read |
+| Embedded | `PhoenixmlDb.Storage.JsonReadForm` (`Xml`, the default, or `Json`) | `IDocument.GetContentAsync(JsonReadForm, CancellationToken)`, `IDocument.GetContentStreamAsync(JsonReadForm, CancellationToken)` (extension methods in `DocumentReadExtensions`, for documents of `PhoenixmlDb.Storage`'s `DocumentDatabase`; others are `ArgumentException`), and `ContainerReadExtensions.ReadDocumentAsync(name, JsonReadForm, …)` / `ReadContentAsync(name, JsonReadForm, …)`. A document from `DocumentDatabase.GetDocumentByIdAsync` takes the same overloads |
+
+The gRPC client library (`PhoenixmlDb.Client`) answers JSON text and has no form option.
+
+An XML document is answered as stored, whatever form is asked for. `GET …/content` of an XML document
+is `application/xml`, also when `Accept` asks only for `application/json`. In the embedded API, the
+content type that decides the conversion is the one of the version read, in the same read
+transaction. `StoredDocument.ContentSha256` is the hash of the stored form, whichever form `Content`
+is in.
+
+**ETags.** Each form of a JSON document has its own ETag. The XML form's ETag is the hash of the
+stored form; the JSON form's is that hash followed by `-json`. So an `If-None-Match` with one form's
+ETag is never answered `304` for the other form. Both change exactly when the document changes.
+`If-Match` on `PUT`, `PUT …/content`, `DELETE` and a restore accepts either; a stale one is `412` with
+the current ETag of the same form. An XML document has one ETag. The ETag of `?version=N` follows the
+same rule, and the version list's `etag` is the stored form's. Responses name what they vary on:
+`Vary: X-Json-Content-Form` on the envelope routes, `Vary: Accept` on `…/content`.
+
+Also:
+
+- A transformation whose source is a stored JSON document sees the stored XML form.
 - The `contentLength` of a JSON version in the version list is the size of the stored form.
 
 **Restoring a version.** On the XRX web API, `POST api/containers/{id}/documents/{docId}/versions/{v}/restore`

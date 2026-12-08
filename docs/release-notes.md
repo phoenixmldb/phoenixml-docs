@@ -72,7 +72,9 @@ This version contains:
   fraction of a second, and an `xs:float` is reported as the `xs:double` it is. See
   [Metadata](phoenixmldb/metadata.md#typed-values-read-back-as-written).
 - **JSON documents** keep every character of their strings. The XRX web API and the gRPC server answer
-  with JSON text, and restoring a version of a JSON document stores JSON. See
+  with JSON text by default, and the caller can ask for the XML form (`Accept` on `…/content`, the
+  `X-Json-Content-Form` header, the gRPC `json_form` field, `JsonReadForm` in the embedded API).
+  Restoring a version of a JSON document stores JSON. See
   [JSON Storage](phoenixmldb/json-support/json-storage.md#reading-json-back).
 - **New containers keep whitespace** (`PreserveWhitespace` is `true`). See
   [Documents & Storage: Container Options](phoenixmldb/documents-and-storage.md#container-options).
@@ -100,6 +102,10 @@ This version contains:
   [Server Mode](phoenixmldb/deployment/server-mode.md#rest-server-validation).
 - **EPS Server (the gRPC server) also hosts the XRX web API**, on its TLS listener, with every write
   replicated under Raft. See [Server Mode](phoenixmldb/deployment/server-mode.md#the-xrx-web-api-on-eps-server).
+- **Settings the engine does not apply are refused**: `ValidationMode.Schema`, gRPC
+  `validate_on_insert`, `default_namespace` and `compression`, and XRX web API indexes with `Unique` or
+  `Enabled = false`. gRPC `DeleteContainer` honours `force`, and deleting a container needs the admin
+  scope. See [Server Mode](phoenixmldb/deployment/server-mode.md#requests-and-errors).
 - **Cluster**: a write can also be refused by every node; a node whose apply fails stops and reports
   Unhealthy; a restarted node applies only the entries after its store's applied position. See
   [Cluster Mode](phoenixmldb/deployment/cluster-mode.md#an-apply-that-fails).
@@ -200,6 +206,7 @@ Indexes:
   before its path lookups, value lookups through a `//` pattern and full-text searches answer.
 - `IndexManager.QueryByPath` throws `InvalidOperationException` for a path it cannot answer exactly;
   use `TryQueryByPath`.
+- `ContainerOptions.ValidationMode = Schema` is refused with `ArgumentException`.
 - Metadata indexes are listed and dropped by their EQName (`metadata:Q{}tags` for the REST server's
   tags index).
 
@@ -301,6 +308,10 @@ Cluster:
   `BeginTransaction`, are refused. Create containers by name only and add indexes afterwards.
 - Writes through the XRX web API on EPS Server need every member of the cluster on this version; until then they are
   answered `503` `cluster-upgrading`.
+- gRPC `CreateContainer` with `validate_on_insert = true`, a `default_namespace` or a `compression` is
+  refused. gRPC `DeleteContainer` without `force` refuses a container that holds documents.
+- Deleting a container needs an `admin` key, on gRPC and on the XRX web API.
+- A delete without force is a version-4 log command: upgrade every node before you use it.
 - A node whose store records no applied position, with containers in it and entries in its Raft log,
   refuses to start. Rebuild it from its peers.
 

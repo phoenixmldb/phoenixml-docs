@@ -31,7 +31,7 @@ opts.Indexes.AddNameIndex((string?)null);
 IndexConfiguration AddPathIndex(string pathPattern)
 ```
 
-Records the nodes a path pattern matches. `pathPattern` is an optional `/` or `//`, then name or `*` steps separated by `/` or `//`, with an optional `@name` or `@*` last step — e.g. `"/product/name"`, `"//customer/address"`. Each `//` matches at any depth. The builder accepts any text; the engine refuses any other pattern with `PathPatternException` when the definition enters it (`CreateContainerAsync`, `AddIndexAsync`); see [Indexing: Path patterns](../indexing.md#path-patterns). Call it once per path; there is no multi-path overload, so index several paths with successive chained calls:
+Records the nodes a path pattern matches. `pathPattern` is an optional `/` or `//`, then name or `*` steps separated by `/` or `//`, with an optional `@name` or `@*` last step — e.g. `"/product/name"`, `"//customer/address"`. Each `//` matches at any depth. This Core builder accepts any text; the engine refuses any other pattern with `PathPatternException` (a `PhoenixmlDb.Storage` type) when the definition enters it (`CreateContainerAsync`, `AddIndexAsync`); see [Indexing: Path patterns](../indexing.md#path-patterns). Call it once per path; there is no multi-path overload, so index several paths with successive chained calls:
 
 ```csharp
 opts.Indexes

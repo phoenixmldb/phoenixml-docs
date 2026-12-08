@@ -84,7 +84,7 @@ written, on a replicated server as on a single one.
 | `PreserveWhitespace` | Keep every whitespace character of XML documents. When `false`, whitespace-only text in element-only content (indentation) is dropped on store; whitespace in mixed content and under `xml:space="preserve"` is kept. A JSON document keeps all of its text whatever this setting is | `true` |
 | `DefaultNamespaces` | Prefix-to-URI bindings available to every query on the container. A query's own `declare namespace` overrides them | Empty |
 | `DefaultMetadataNamespace` | Namespace URI that unqualified metadata names resolve to (see [Metadata](metadata.md)) | `null` |
-| `ValidationMode` | `None`, `WellFormed` or `Schema`. Stored with the container, but storage does not currently act on it: every document is parsed when it is stored, whatever the mode | `None` |
+| `ValidationMode` | `None` or `WellFormed`: both store only well-formed documents. `Schema` is refused (`ArgumentException`: `ContainerOptions.ValidationMode = Schema is refused: the engine does not apply it. …`). It is refused by `CreateContainerAsync`, by `OpenOrCreateContainerAsync` when it creates the container, by a write batch's `CreateContainerOp` (`WriteBatchRefusedException` around it) and by a dump load that would create such a container (`DumpLoadException`, before anything is loaded). A container stored with `Schema` in an existing database still opens and takes documents | `None` |
 
 `PreserveWhitespace` is `true` for a container created by the embedded engine
 (`CreateContainerAsync`, `OpenOrCreateContainerAsync`), the gRPC server, a Raft cluster and the REST
@@ -116,7 +116,8 @@ await foreach (var info in db.ListContainersAsync())
 bool deleted = await db.DeleteContainerAsync("temp-data");
 ```
 
-`DeleteContainerAsync` returns `false` if there was no such container. It removes the container's
+`DeleteContainerAsync` returns `false` if there was no such container. It has no force flag: it
+always deletes the container with everything in it. It removes the container's
 record and writes a tombstone for it in one write transaction. From its commit the container is not
 found, not listed and not queried, and its name can be created again as a new container that holds
 none of the old documents. `DatabaseStatistics.TotalDocumentCount` and `TotalNodeCount` leave the
@@ -605,8 +606,9 @@ await foreach (var name in container.QueryAsync("""
 ```
 
 The document keeps `ContentType.Json`, but `GetContentAsync` returns the stored XML representation,
-not the original JSON. So do `ContainerReadExtensions.ReadDocumentAsync` and `ReadContentAsync`. The
-XRX web API and the gRPC server answer with JSON text; see
+not the original JSON. So do `ContainerReadExtensions.ReadDocumentAsync` and `ReadContentAsync`.
+Their overloads that take `JsonReadForm.Json` return JSON text. The XRX web API and the gRPC server
+answer with JSON text by default; see
 [JSON Storage](json-support/json-storage.md#reading-json-back).
 
 A JSON document's strings and keys keep every character, in every container: a carriage return

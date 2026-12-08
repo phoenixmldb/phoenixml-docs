@@ -277,10 +277,15 @@ The replicated log carries a container's name only, and a client transaction is 
   by name only. Indexes are added afterwards through the index service, which replicates the add.
 - `BeginTransaction` with `read_only = false` is refused: `success = false`. Send writes without a
   transaction id; each is replicated and committed on its own. A read-only transaction is allowed.
-- `validate_on_insert`, `default_namespace` and `compression` are accepted and not applied, as on a
-  single server.
+- `validate_on_insert = true`, a non-empty `default_namespace` and a `compression` other than
+  `COMPRESSION_NONE` are refused on every server, clustered or not, because none applies them
+  ([Server Mode: Requests and errors](server-mode.md#requests-and-errors)).
 
 All nodes of a cluster run the same release before any container is created.
+
+A `DeleteContainer` without force is written to the log as command-schema version 4. A leader does
+not propose it while a voting node advertises a lower version, and a node of an earlier build halts on
+it instead of applying it. Upgrade every node before you delete containers without force.
 
 ## Shutdown
 

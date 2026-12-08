@@ -60,7 +60,7 @@ under its last 1 and 3 steps. The whole path is keyed apart from the suffixes.
     that of one of the container's relative or `//` patterns, when such a pattern matches it.
 
   Named steps without a prefix only. It returns `false` for a wildcard, a prefixed (namespaced) name
-  step (`p:item`, `@p:id`), a path that does not start with `/`, or a `//` after the first step; for
+  step (`p:item`, `@p:id`; a path with any `:` is refused), a path that does not start with `/`, or a `//` after the first step; for
   a container whose indexes are being built or are stale; and for a container whose path indexes
   are in the earlier entry format ([Indexes written in an earlier format](#indexes-written-in-an-earlier-format)).
 - `QueryByPath(tx, container, path)` returns what `TryQueryByPath` finds. Where `TryQueryByPath`
@@ -330,9 +330,11 @@ engine:
 | XRX web API container create and index add | `400` |
 | A dump load that creates a container with such an index | `DumpLoadException`; nothing is loaded |
 
-`PathPatternException` comes from the engine (`PhoenixmlDb.Storage`). The `ContainerOptions.Indexes`
-builder (PhoenixmlDb.Core) accepts any text, such as `/a[1]`; the engine refuses it where the
-definition enters the engine, as in the table above.
+`PathPatternException` is a `PhoenixmlDb.Storage` type. `PathPatternParser.Parse`,
+`IndexConfiguration.AddPathIndex`, `AddValueIndex` and `AddFullTextIndex` in `PhoenixmlDb.Indexing`,
+and `IndexManager.QueryByPath` and `QueryByValue` throw it too. PhoenixmlDb.Core's builders
+(`ContainerOptions.Indexes`) do not check the pattern: they accept `/a[1]`, and the definition is
+refused where it enters the engine, as in the table above.
 
 ## Creating Indexes
 

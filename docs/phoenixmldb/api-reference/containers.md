@@ -45,7 +45,7 @@ When the container already exists, the `configure` delegate is not applied; the 
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `ValidationMode` | `ValidationMode` | `None` | Stored with the container; not enforced on write today (every stored document must be well-formed XML or valid JSON regardless) |
+| `ValidationMode` | `ValidationMode` | `None` | `None` and `WellFormed` store only well-formed documents. `Schema` is refused with `ArgumentException`: the engine does not apply it |
 | `PreserveWhitespace` | `bool` | `true` | Keep every whitespace character. `false` drops indentation (whitespace-only text in element-only content) on store |
 | `DefaultNamespaces` | `Dictionary<string, string>` | Empty | Prefix → namespace URI bindings available to every query on the container |
 | `DefaultMetadataNamespace` | `string?` | `null` | Namespace for unqualified metadata names; `null` uses the engine's application default |

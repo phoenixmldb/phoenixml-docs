@@ -8,8 +8,14 @@ sort: 2
 
 PhoenixmlDb has two servers built on ASP.NET Core:
 
-- the **gRPC server** (`PhoenixmlDb.Server`), with a .NET client library (`PhoenixmlDb.Client`);
-- the **REST server**, an HTTP API.
+- **EPS Server**, the gRPC server (`PhoenixmlDb.Server`), with Raft replication and a .NET client
+  library (`PhoenixmlDb.Client`). It also serves the XRX web API
+  ([below](#the-xrx-web-api-on-eps-server));
+- **XRX Server**, the standalone REST server (`EPS.Phoenixml.Server.*`).
+
+The **XRX web API** is the set of REST routes (`/api/...`). Both servers host it, and a rule stated
+for it holds on both. On this site "the REST server" means XRX Server, and "the gRPC server" means
+EPS Server's gRPC services.
 
 Both store data with the same engine, read the same `PhoenixmlDb:*` settings, and are configured
 through standard ASP.NET Core configuration.
@@ -230,8 +236,8 @@ includes the ones below it.
 |---|---|
 | none | `/health`, `/health/live`, `/health/ready` |
 | `read` | Containers: list, get, statistics. Documents: list, get, content, metadata, versions. Every `/api/query` call (execute, explain, validate, compile, compiled execute, stream). `/api/transform` and stylesheet list, get, content and validate. Schema list, get, content, versions and the three validate endpoints, every `/api/v1/validate` call, and `/api/v1/schemas` list, get and bundles. |
-| `write` | Containers: create, update, delete. Indexes: add, remove, rebuild. Documents: create, update, content, delete, metadata update, version restore. Stylesheets: register, update, delete, and clearing the transform cache. Schema registration: `POST /api/schemas` and `POST /api/v1/schemas`. |
-| `admin` | `/health/details`. On `/api/schemas`: update (`PUT /api/schemas/{id}`), delete (`DELETE /api/schemas/{id}`) and activate (`POST /api/schemas/{id}/versions/{v}/activate`). `DELETE /api/v1/schemas/{name}`, and loading or unloading schema bundles. |
+| `write` | Containers: create, update. Indexes: add, remove, rebuild. Documents: create, update, content, delete, metadata update, version restore. Stylesheets: register, update, delete, and clearing the transform cache. Schema registration: `POST /api/schemas` and `POST /api/v1/schemas`. |
+| `admin` | Containers: delete (`DELETE /api/containers/{containerId}`). `/health/details`. On `/api/schemas`: update (`PUT /api/schemas/{id}`), delete (`DELETE /api/schemas/{id}`) and activate (`POST /api/schemas/{id}/versions/{v}/activate`). `DELETE /api/v1/schemas/{name}`, and loading or unloading schema bundles. |
 
 A credential without the level a route needs gets `403`. When `Auth:RequireAuthentication` is
 `false`, an anonymous caller gets `401` on any write or admin route.
@@ -258,7 +264,7 @@ of `Permission`:
 |---|---|
 | `read` | reading documents, containers, indexes and server status |
 | `write` | everything in `read`, plus changing data and indexes |
-| `admin` | everything in `write`, plus backup, restore and shutdown |
+| `admin` | everything in `write`, plus deleting a container (`DeleteContainer`), backup, restore and shutdown |
 
 An entry with no `Scopes` gets `read` and `write`. Queries run with the `read` scope.
 A query that updates a stored document is refused with `XUST0002`; use the document APIs to
@@ -455,6 +461,9 @@ validated as if it declared its root element with that DTD.
   container does not have when the request is read answers `404`.
 - An index pattern that is not a [path pattern](../indexing.md#path-patterns) is `400`, on container
   create and on index add.
+- An index with `IndexConfiguration.Unique = true` or `Enabled = false`, on container create (initial
+  indexes) or index add, is `501`: `Index '<name>': IndexConfiguration … is refused: the server does
+  not apply it …`.
 
 ### REST server: documents
 
@@ -492,7 +501,9 @@ API:
 - It uses its own database and its own API keys, `PhoenixmlDb:Auth:ApiKeys`, sent as a Bearer token
   (scopes `read`, `write` and `admin`). XRX Server's `Auth` section is not read, and per-container
   permissions are not available.
-- It uses its own health endpoints, storage settings and telemetry. `XrxServer:*` keys have no effect.
+- It uses its own health endpoints, storage settings and telemetry. It reads `PhoenixmlDb:Query`,
+  `PhoenixmlDb:Documents`, `PhoenixmlDb:Transform`, `PhoenixmlDb:Containers:Defaults` and
+  `PhoenixmlDb:Validation`. `XrxServer:*` keys have no effect.
 - `PhoenixmlDb.Server`'s own REST controllers are not served.
 - One API key's concurrent-query limit is counted separately for gRPC and for the XRX web API.
 
@@ -530,6 +541,17 @@ lock, then answers `503` `WRITE_LOCK_BUSY`. Nothing was changed; try again.
   answered `InvalidArgument` with a message that names the setting.
 - A query its caller cancelled (`ExecuteQuery`, `ExecuteQueryStream`, `ExecutePrepared`) is answered
   `Cancelled` and logged at Information. The query time limit is `DeadlineExceeded`.
+- `CreateContainer` refuses settings the server does not apply: `validate_on_insert = true`, a
+  non-empty `default_namespace`, and `compression` other than `COMPRESSION_NONE`. The answer is
+  `success = false` with `error` `Container settings the server does not apply were refused: <each
+  one>. …`. Nothing is created, and a Raft node proposes nothing. The client library's
+  `ContainerOptions` sends neither setting unless the caller sets it.
+- `DeleteContainer` needs the `admin` scope; a `write` key is answered `PermissionDenied`. With
+  `force = true` it deletes the container and everything in it. With `force = false` (the default,
+  also of the client library's `DeleteAsync`) it deletes an empty container, and refuses a container
+  that holds a document: `success = false`, `The container '<name>' is not empty: it holds documents,
+  so it is not deleted without force. …`. Nothing is deleted. On a Raft node the check runs when each
+  node applies the delete, so every node refuses it alike.
 - `CreateContainer`, `DeleteContainer` and `RebuildIndex` wait at most 30 s for the write lock, then
   answer `error` beginning `WRITE_LOCK_BUSY: `. Nothing is changed; the call can be made again.
 - `RebuildIndex` acts on the node that receives the call.
