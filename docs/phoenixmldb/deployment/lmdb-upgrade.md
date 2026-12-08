@@ -6,7 +6,7 @@ sort: 5
 
 # Upgrading to LMDB 1.0
 
-Since phoenixml `main` ee0c056, the storage engine uses LightningDB 0.23.1 (LMDB 1.0.1). LMDB 0.9
+The storage engine uses LightningDB 0.24.0 (LMDB 1.0.1). LMDB 0.9
 and 1.0 files can't read each other. The engine has had no public release on LMDB 0.9, so this
 affects only databases created with earlier internal builds.
 
@@ -19,7 +19,7 @@ affects only databases created with earlier internal builds.
   `LmdbFileFormatDetector.Detect(path)` reports a file's format (`LmdbFileFormatKind`).
 - **Linux needs glibc 2.38 or later.** Debian 12 (glibc 2.36) does not meet it. Ubuntu 22.04, RHEL 9
   and Amazon Linux 2023 ship older glibc versions than 2.38 and do not meet it either.
-- LightningDB 0.23.1 includes no native libraries for browser WebAssembly or iOS (arm).
+- LightningDB 0.24.0 includes no native libraries for browser WebAssembly or iOS (arm).
 - **Restores are staged.** Every restore path writes `data.mdb.restore.tmp`, flushes it and checks
   its format before replacing anything. A restore needs a stopped database and throws
   `InvalidOperationException` if the database is open in this or another process.

@@ -48,7 +48,8 @@ A new container's name is refused when it
   characters U+E0000 to U+E007F) or a Hangul filler (U+115F, U+1160, U+3164, U+FFA0);
 - holds `/` or `\`, or is `.` or `..`;
 - is longer than 511 bytes in UTF-8;
-- begins with `_eps_` (on the servers; see below).
+- begins with `_eps_` (refused by the servers only; the embedded engine does not reserve the
+  prefix; see below).
 
 Other names are accepted as written: `urn:example:orders`, `two words`, `ü-straße`. A single emoji is
 accepted. A combined emoji, such as a family emoji, is refused, because U+200D joins its parts.
@@ -60,7 +61,7 @@ replicated server checks the rule before the write enters the replicated log, no
 an entry. The message shows the name with its control characters escaped (`\u001B`). A container
 that already has such a name is still opened, listed and deleted by its exact name.
 
-**Names beginning with `_eps_`** are reserved for the servers' own data: the REST API keeps its
+**Names beginning with `_eps_`** are reserved for the servers' own data: the XRX web API keeps its
 schemas, stylesheets, document versions and schema bundles in such containers.
 
 - They are not listed by REST `GET /api/containers` or gRPC `ListContainers`.
@@ -128,8 +129,8 @@ at most 1,000 documents, 50,000 nodes and metadata rows, or 50,000 index entries
 Another writer gets the write lock between two batches. A purge stopped by a crash or a cancellation
 is continued by the next call. `ContainersAwaitingPurge()` names the containers not purged yet.
 
-- The gRPC server and the REST API host purge at startup, and then every 5 s while a container
-  awaits purge. An embedded application calls `PurgeDeletedContainersAsync` itself.
+- Both servers purge: EPS Server (the gRPC server) and XRX Server, at startup and then every 5 s
+  while a container awaits purge. An embedded application calls `PurgeDeletedContainersAsync` itself.
 - Index entries are removed through the attached index maintenance. A database opened without
   `EnableIndexing` removes the documents and leaves the container awaiting purge until a purge with
   indexing runs.
@@ -321,7 +322,7 @@ document name rule is: the puts on a container, the puts of a write transaction 
 batch (`WriteBatchRefusedException` with the refusal inside; nothing of the batch is written), a
 replicated put or update (before the command enters the log), and each document of a dump load (that
 document fails; the load goes on). The gRPC put, update and bulk put answer `success = false` with
-the text. The REST API answers `400` `VALIDATION_ERROR`.
+the text. The XRX web API answers `400` `VALIDATION_ERROR`.
 
 On a thread with a small stack (1 MB or less), a document within the limit can fail to parse. It is
 then that document's failure, with the message `Document 'x.xml' is not stored: it could not be
@@ -358,8 +359,9 @@ if (await container.DocumentExistsAsync("product.xml"))
 
 `GetContentAsync` reassembles the document from its stored nodes, so the text that comes back is a
 fresh serialization, not the original bytes. A carriage return in text is written as `&#xD;`, so an
-XML parser reads it back as a carriage return. The same holds for gRPC `GetDocument`, REST
-`GET …/content`, copies in a write batch and a dump. `GetContentStreamAsync` serializes the whole document
+XML parser reads it back as a carriage return. The same holds for gRPC `GetDocument`, XRX web API
+`GET …/content`, copies in a write batch and a dump. In an existing database, stored XML text that
+holds a carriage return also reads back with `&#xD;`. `GetContentStreamAsync` serializes the whole document
 into memory and returns a read-only stream over it.
 
 Each read returns one committed version of the document, whole, also while the document is
@@ -489,6 +491,11 @@ declaration initializer, and in an imported library module's variable that the q
   `root#0`), `fn:function-lookup` and an inline function (its body is not examined) keep a query
   per document.
 
+A query that reads the collection and holds an expression the engine cannot look inside, or imports
+a module that could not be read, is routed like a query that reads the collection but not the
+context item: once per document when every answer provably depends on one document, otherwise once
+over the container with no context item.
+
 A call that names a document (`collection('d1.xml')`, or a computed argument) is resolved as
 `fn:doc()` resolves it, and does not change how the query is evaluated. In the evaluation once over
 the container there is no context item: a query that reads the context item only in a way the
@@ -599,13 +606,14 @@ await foreach (var name in container.QueryAsync("""
 
 The document keeps `ContentType.Json`, but `GetContentAsync` returns the stored XML representation,
 not the original JSON. So do `ContainerReadExtensions.ReadDocumentAsync` and `ReadContentAsync`. The
-REST API and the gRPC server answer with JSON text; see
+XRX web API and the gRPC server answer with JSON text; see
 [JSON Storage](json-support/json-storage.md#reading-json-back).
 
 A JSON document's strings and keys keep every character, in every container: a carriage return
 (`"a\rb"`, `"a\r\nb"`) is stored and read back, and a whitespace-only string (`" "`, `"\t"`) is
 stored whatever the container's `PreserveWhitespace` is. The XML form of a JSON document has no text
-but its strings and numbers.
+but its strings and numbers. For JSON documents in existing databases, see
+[JSON Storage: Existing databases](json-support/json-storage.md#existing-databases).
 
 ### JSON to XML Mapping
 

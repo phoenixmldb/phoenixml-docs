@@ -59,7 +59,8 @@ under its last 1 and 3 steps. The whole path is keyed apart from the suffixes.
   - a path at any depth (`//a/b`, `//@id`: the nodes whose path ends with it) whose step count is
     that of one of the container's relative or `//` patterns, when such a pattern matches it.
 
-  Named steps only. It returns `false` for a wildcard, a prefix, or a `//` after the first step; for
+  Named steps without a prefix only. It returns `false` for a wildcard, a prefixed (namespaced) name
+  step (`p:item`, `@p:id`), a path that does not start with `/`, or a `//` after the first step; for
   a container whose indexes are being built or are stale; and for a container whose path indexes
   are in the earlier entry format ([Indexes written in an earlier format](#indexes-written-in-an-earlier-format)).
 - `QueryByPath(tx, container, path)` returns what `TryQueryByPath` finds. Where `TryQueryByPath`
@@ -326,12 +327,12 @@ engine:
 | A write batch's `CreateContainerOp` and `AddIndexOp` | `WriteBatchRefusedException` with the `PathPatternException` inside; nothing of the batch is written |
 | A replicated index add | refused by the node that proposes it; the command does not enter the log |
 | gRPC `IndexService.CreateIndex` | `success = false` with the message |
-| REST container create and index add | `400` |
+| XRX web API container create and index add | `400` |
 | A dump load that creates a container with such an index | `DumpLoadException`; nothing is loaded |
 
-`PathPatternParser.Parse`, `IndexConfiguration.AddPathIndex`, `AddValueIndex` and
-`AddFullTextIndex` (`PhoenixmlDb.Indexing`), and `IndexManager.QueryByPath` and `QueryByValue`
-throw it too.
+`PathPatternException` comes from the engine (`PhoenixmlDb.Storage`). The `ContainerOptions.Indexes`
+builder (PhoenixmlDb.Core) accepts any text, such as `/a[1]`; the engine refuses it where the
+definition enters the engine, as in the table above.
 
 ## Creating Indexes
 
@@ -399,12 +400,19 @@ not a [path pattern](#path-patterns) is `PathPatternException`.
 `PathIndex(pathPattern)`, `NameIndex(namespaceName)`, `FullTextIndex(pathPattern)` or
 `MetadataIndex(XdmQName)`. These are the kind and target that `ListIndexes` reports. Dropping an
 index demotes the whole container until the rebuild of the remaining indexes completes. A target that
-names no index of the container throws `IndexNotFoundException`. On the REST API and on a replicated
-server, dropping a full-text index removes its definition at once, and its Lucene index is removed in
-the background.
+names no index of the container throws `IndexNotFoundException`.
 
-**On the servers:** gRPC `IndexService` (`CreateIndex`, `DropIndex`, `ListIndexes`), and on the REST
-API `POST /api/containers/{containerId}/indexes` and `DELETE /api/containers/{containerId}/indexes/{indexName}`.
+Dropping a full-text index:
+
+| Where | What happens |
+|---|---|
+| Embedded `DropIndexAsync` | The Lucene index is removed in the drop's own transaction. If another holder has the full-text indexer lease, it throws `IndexDropBusyException` and changes nothing; try again |
+| A write batch's `DropIndexOp`, and XRX web API `DELETE …/indexes/{indexName}` | The drop commits, and the Lucene index is removed in the background |
+| gRPC `DropIndex`, no Raft | Answered `Unavailable` when the lease is busy; nothing is changed |
+| gRPC `DropIndex`, Raft | Replicated; the Lucene index is removed later, in the background |
+
+**On the servers:** gRPC `IndexService` (`CreateIndex`, `DropIndex`, `ListIndexes`), and on the XRX
+web API `POST /api/containers/{containerId}/indexes` and `DELETE /api/containers/{containerId}/indexes/{indexName}`.
 See [Server Mode: Indexes](deployment/server-mode.md#rest-server-indexes).
 
 ### Index states

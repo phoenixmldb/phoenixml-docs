@@ -78,6 +78,12 @@ A JSON document's strings and keys keep every character, in every container:
   `PreserveWhitespace` is. Whitespace stripping applies to XML indentation; the XML form of a JSON
   document has no text but its strings and numbers.
 
+### Existing databases
+
+A JSON document in an existing database keeps what was stored. A carriage return that was stored as
+a line feed stays a line feed, and a whitespace-only string that was stored empty stays empty. Store
+the document again to keep those characters.
+
 ## Reading JSON back
 
 The embedded API returns the stored XML form: `IDocument.GetContentAsync`,
@@ -89,14 +95,14 @@ stored order, numbers as stored.
 
 | Server | Routes that answer with JSON text |
 |---|---|
-| REST API | `GET …/documents/{docId}` (`Content`, `Format: Json`); `GET …/documents/{docId}/content` (`application/json`); `GET …/documents/{docId}?version=N` of a version kept from a JSON document; the answers of `POST …/documents`, `PUT …/documents/{docId}` and `PUT …/documents/{docId}/content`; the `Content-Length` of `HEAD …/documents/{docId}` |
+| XRX web API (XRX Server and EPS Server) | `GET …/documents/{docId}` (`Content`, `Format: Json`); `GET …/documents/{docId}/content` (`application/json`); `GET …/documents/{docId}?version=N` of a version kept from a JSON document; the answers of `POST …/documents`, `PUT …/documents/{docId}` and `PUT …/documents/{docId}/content`; the `Content-Length` of `HEAD …/documents/{docId}` |
 | gRPC server | `GetDocument`, `BulkGetDocuments` |
 
 - The ETag of a JSON document is computed from the stored form.
 - A transformation whose source is a stored JSON document sees the XML form.
 - The `contentLength` of a JSON version in the version list is the size of the stored form.
 
-**Restoring a version.** On the REST API, `POST api/containers/{id}/documents/{docId}/versions/{v}/restore`
+**Restoring a version.** On the XRX web API, `POST api/containers/{id}/documents/{docId}/versions/{v}/restore`
 writes the version in the format the version list gives it. A version kept from a JSON document is
 restored as a JSON document: the restore's answer, `GET …/documents/{docId}`, the container's
 document list and `GET …/content` (`application/json`) all give `Json`, and the content is the

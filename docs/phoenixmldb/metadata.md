@@ -70,7 +70,7 @@ DateTimeOffset when = await container.GetMetadataAsync("report.xml", created);
 ### Typed values read back as written
 
 A typed metadata value reads back as the value written. This holds for the embedded API,
-`phx:metadata` in a query, the gRPC server, the REST API and a dump.
+`phx:metadata` in a query, the gRPC server (EPS Server), the XRX web API and a dump.
 
 - **`xs:dateTime` keeps its offset.** `2024-01-15T07:00:00-05:00` reads back as
   `2024-01-15T07:00:00.0000000-05:00`. A value without a timezone is UTC and reads back with
@@ -81,7 +81,7 @@ A typed metadata value reads back as the value written. This holds for the embed
   kept.
 - **`xs:time` keeps its fraction of a second.** It reads back in the canonical form: `10:11:12.5`,
   and `10:11:12` when it has no fraction.
-- **`xs:float` is reported as an `xs:double`** over gRPC, in `phx:metadata` and on the REST API.
+- **`xs:float` is reported as an `xs:double`** over gRPC, in `phx:metadata` and on the XRX web API.
   The text is the double value of the float: `0.1f` is `0.10000000149011612`.
 - **Infinities** of `xs:double` and `xs:float` are `INF` and `-INF`. A write accepts `INF`, `+INF`,
   `-INF` and `NaN`.
@@ -90,6 +90,10 @@ A typed metadata value reads back as the value written. This holds for the embed
   `xs:dateTime`.
 - **Client library:** `DocumentMetadata.Instant` writes the offset given, and
   `DocumentMetadata.TimeOfDay` writes the fraction of a second.
+
+> **Existing databases.** An `xs:dateTime` stored by an earlier build with an offset reads as UTC;
+> write it again to keep the offset. Stored `xs:time`, `xs:float` and infinite values read back in the
+> text forms above: the fraction of a second as stored, a float as its double text, `INF` and `-INF`.
 
 ### How It Works
 
@@ -208,10 +212,10 @@ Index listings name a metadata index by its EQName, `Q{namespace-uri}local-name`
 |---|---|
 | `DocumentDatabase.ListIndexes`, `Target` | `Q{urn:x}tag` |
 | gRPC `ListIndexes`, `name` / `path` | `metadata:Q{urn:x}tag` / `Q{urn:x}tag` |
-| REST `GET …/indexes` and the container's `indexes`, `name` / `xpath` | `metadata:Q{urn:x}tag` / `Q{urn:x}tag` |
+| XRX web API `GET …/indexes` and the container's `indexes`, `name` / `xpath` (XRX Server and EPS Server) | `metadata:Q{urn:x}tag` / `Q{urn:x}tag` |
 | `IndexAlreadyExistsException` text | `… a metadata index on 'Q{urn:x}tag' …` |
 
-gRPC `DropIndex` and REST `DELETE …/indexes/<name>` take the name as listed. The REST server's
+gRPC `DropIndex` and XRX web API `DELETE …/indexes/<name>` take the name as listed. The XRX web API's
 built-in tags index is listed as `metadata:Q{}tags`. `IndexDropTarget.MetadataIndex(XdmQName)`
 matches the namespace and the local name.
 

@@ -31,7 +31,7 @@ opts.Indexes.AddNameIndex((string?)null);
 IndexConfiguration AddPathIndex(string pathPattern)
 ```
 
-Records the nodes a path pattern matches. `pathPattern` is an optional `/` or `//`, then name or `*` steps separated by `/` or `//`, with an optional `@name` or `@*` last step — e.g. `"/product/name"`, `"//customer/address"`. Each `//` matches at any depth. Any other pattern throws `PathPatternException`; see [Indexing: Path patterns](../indexing.md#path-patterns). Call it once per path; there is no multi-path overload, so index several paths with successive chained calls:
+Records the nodes a path pattern matches. `pathPattern` is an optional `/` or `//`, then name or `*` steps separated by `/` or `//`, with an optional `@name` or `@*` last step — e.g. `"/product/name"`, `"//customer/address"`. Each `//` matches at any depth. The builder accepts any text; the engine refuses any other pattern with `PathPatternException` when the definition enters it (`CreateContainerAsync`, `AddIndexAsync`); see [Indexing: Path patterns](../indexing.md#path-patterns). Call it once per path; there is no multi-path overload, so index several paths with successive chained calls:
 
 ```csharp
 opts.Indexes
@@ -205,7 +205,7 @@ ValueTask DropIndexAsync(string containerName, IndexDropTarget which, Cancellati
 `PathIndex(string pathPattern)`, `NameIndex(string? namespaceName = null)`,
 `FullTextIndex(string? pathPattern = null)`, `MetadataIndex(XdmQName metadataName)`. A metadata
 target matches the namespace and the local name. Throws `ContainerNotFoundException`,
-`IndexNotFoundException` (no index matches the target) and `InvalidOperationException` (indexing not
+`IndexNotFoundException` (no index matches the target), `IndexDropBusyException` (a full-text drop while another holder has the full-text indexer lease; nothing is changed; try again) and `InvalidOperationException` (indexing not
 enabled).
 
 ### `DocumentDatabase.ListIndexes`

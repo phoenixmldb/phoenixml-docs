@@ -147,7 +147,7 @@ await foreach (var item in products.QueryAsync(
 
 A query cannot change a stored document. A query that inserts, deletes, replaces or renames a node
 (outside `copy … modify … return`) ends with `XUST0002` ("A query cannot change a stored document")
-and changes nothing. This holds for the embedded API, the gRPC server and the REST API. Modify
+and changes nothing. This holds for the embedded API, the gRPC server and the XRX web API. Modify
 documents with `PutDocumentAsync` (which replaces the whole document) and `DeleteDocumentAsync`,
 directly or inside a write transaction. To work on a changed copy in a query, use copy-modify:
 

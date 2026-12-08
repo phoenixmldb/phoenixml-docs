@@ -312,13 +312,13 @@ directory can be opened again at once.
 - **Membership is fixed at startup.** Nodes can't be added or removed from a running cluster; the
   cluster is what the configuration says when the nodes start.
 
-## The REST API on a cluster
+## The XRX web API on a cluster
 
-The gRPC server also serves the REST API, and every write through it is replicated. Only the leader
+EPS Server (the gRPC server) also hosts the XRX web API, and under Raft every write through it is replicated. Only the leader
 accepts writes; a follower answers `503` with the leader in the `PhoenixmlDb-Leader` header. A write
 through this API needs every member of the cluster on a version that can apply it; until then it is
 answered `503` `cluster-upgrading`. See
-[Server Mode: The REST API on the gRPC server](server-mode.md#the-rest-api-on-the-grpc-server).
+[Server Mode: The XRX web API on EPS Server](server-mode.md#the-xrx-web-api-on-eps-server).
 
 ## Next Steps
 

@@ -24,7 +24,7 @@ This version contains:
 - **Schema imports in queries** (`import schema … at`), and `validate` returning typed nodes.
 - **A document name rule**: a document name is a relative name inside its container, at most
   507 bytes in UTF-8. See [Documents & Storage: The name rule](phoenixmldb/documents-and-storage.md#the-name-rule).
-- **LMDB 1.0.1 storage** (LightningDB 0.23.1), with detection of databases in the LMDB 0.9 format
+- **LMDB 1.0.1 storage** (LightningDB 0.24.0), with detection of databases in the LMDB 0.9 format
   and the `PhoenixmlDb.Migrate` tool. See [Upgrading to LMDB 1.0](phoenixmldb/deployment/lmdb-upgrade.md).
 - **Libraries**: PhoenixmlDb.Core 2.7.0, PhoenixmlDb.XQuery 3.2.0, PhoenixmlDb.Xslt 3.2.0. See
   [Installation](getting-started/installation.md). Full text follows XQuery and XPath Full Text 3.0,
@@ -58,7 +58,7 @@ This version contains:
   be read marks its container stale (event 1103) until it is rebuilt. See
   [Full-Text Search: After a crash](phoenixmldb/full-text-search.md#after-a-crash).
 - **Online index lifecycle.** `AddIndexAsync` and `DropIndexAsync` add and drop indexes on a live
-  container, and gRPC and the REST API do the same, replicated on a cluster. Adding an index builds
+  container, and gRPC and the XRX web API do the same, replicated on a cluster. Adding an index builds
   only that index; the others stay in use. `ListIndexes` reports each index's state, and
   `WaitForIndexBuildsAsync` waits for builds. See
   [Indexing: Adding and dropping indexes](phoenixmldb/indexing.md#adding-and-dropping-indexes).
@@ -71,7 +71,7 @@ This version contains:
 - **Typed metadata reads back as written**: an `xs:dateTime` keeps its offset, an `xs:time` its
   fraction of a second, and an `xs:float` is reported as the `xs:double` it is. See
   [Metadata](phoenixmldb/metadata.md#typed-values-read-back-as-written).
-- **JSON documents** keep every character of their strings. The REST API and the gRPC server answer
+- **JSON documents** keep every character of their strings. The XRX web API and the gRPC server answer
   with JSON text, and restoring a version of a JSON document stores JSON. See
   [JSON Storage](phoenixmldb/json-support/json-storage.md#reading-json-back).
 - **New containers keep whitespace** (`PreserveWhitespace` is `true`). See
@@ -98,8 +98,8 @@ This version contains:
 - **REST server**: DTD, RELAX NG and Schematron validation; schemas and bundles kept in the database;
   conditional writes with `If-Match` in one transaction. See
   [Server Mode](phoenixmldb/deployment/server-mode.md#rest-server-validation).
-- **The gRPC server also serves the REST API**, on its TLS port, with every write replicated on a
-  cluster. See [Server Mode](phoenixmldb/deployment/server-mode.md#the-rest-api-on-the-grpc-server).
+- **EPS Server (the gRPC server) also hosts the XRX web API**, on its TLS listener, with every write
+  replicated under Raft. See [Server Mode](phoenixmldb/deployment/server-mode.md#the-xrx-web-api-on-eps-server).
 - **Cluster**: a write can also be refused by every node; a node whose apply fails stops and reports
   Unhealthy; a restarted node applies only the entries after its store's applied position. See
   [Cluster Mode](phoenixmldb/deployment/cluster-mode.md#an-apply-that-fails).
@@ -299,7 +299,7 @@ Cluster:
 - A Raft-enabled server needs API keys and a Raft port different from both client ports.
 - On a Raft node, `CreateContainer` with indexes or `preserve_whitespace = false`, and a read-write
   `BeginTransaction`, are refused. Create containers by name only and add indexes afterwards.
-- Writes through the REST API need every member of the cluster on this version; until then they are
+- Writes through the XRX web API on EPS Server need every member of the cluster on this version; until then they are
   answered `503` `cluster-upgrading`.
 - A node whose store records no applied position, with containers in it and entries in its Raft log,
   refuses to start. Rebuild it from its peers.

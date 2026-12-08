@@ -482,29 +482,36 @@ validated as if it declared its root element with that DTD.
 - Container names that begin with `_eps_` are reserved; see
   [Container names](../documents-and-storage.md#container-names).
 
-### The REST API on the gRPC server
+### The XRX web API on EPS Server
 
-The gRPC server also serves the REST API, on its TLS port (`PhoenixmlDb:Endpoints:HttpsPort`) only,
-with the gRPC server's API keys (`PhoenixmlDb:Auth`, sent as a Bearer token; scopes `read`, `write`
-and `admin`).
+The REST routes above are the XRX web API. Two hosts serve it: **XRX Server**, the standalone REST
+server, and **EPS Server**, the gRPC server (`PhoenixmlDb.Server`). When EPS Server hosts the XRX web
+API:
 
-- **Every write is replicated** on a cluster: one request is one `WriteBatch` command in the Raft log.
-  Storing a schema bundle is the exception: one command per chunk, then one for the manifest.
+- It serves it on its TLS listener (`PhoenixmlDb:Endpoints:HttpsPort`) only.
+- It uses its own database and its own API keys, `PhoenixmlDb:Auth:ApiKeys`, sent as a Bearer token
+  (scopes `read`, `write` and `admin`). XRX Server's `Auth` section is not read, and per-container
+  permissions are not available.
+- It uses its own health endpoints, storage settings and telemetry. `XrxServer:*` keys have no effect.
+- `PhoenixmlDb.Server`'s own REST controllers are not served.
+- One API key's concurrent-query limit is counted separately for gRPC and for the XRX web API.
+
+**Under Raft**, every write is replicated: one request is one `WriteBatch` command in the Raft log.
+Storing a schema bundle is the exception: one command per chunk, then one for the manifest.
+
 - **Only the leader accepts writes.** A follower answers `503` with the leader in the
   `PhoenixmlDb-Leader` header, before it reads anything. Nothing was written; send the request to that
   node.
 - **Other `503` answers**, by `errorCode`: `outcome-unknown` (the write may still apply; check before
   you send it again); `cluster-upgrading` (a member of the cluster runs a version that cannot apply
-  `WriteBatch`; nothing was written; upgrade every node before you write through this API);
+  `WriteBatch`; nothing was written; upgrade every node before you write through the XRX web API);
   `raft_needs_upgrade`, `raft_apply_failed`, `raft_committed_entry_missing` (this node has halted and
-  refuses reads, queries and writes until it is repaired or rebuilt); `WRITE_LOCK_BUSY` (Raft
-  disabled: creating a container or changing its metadata waited 30 s for the write lock; nothing was
-  changed; try again).
+  refuses reads, queries and writes until it is repaired or rebuilt).
 - **`413`** for a document over 32 MB or a command over 40 MB.
 - **Reads are node-local** and not linearizable.
-- Per-container permissions are not available on this API.
-- One API key's concurrent-query limit is counted separately for gRPC and for this API.
-- `XrxServer:*` keys have no effect.
+
+**Without Raft**, creating a container or changing its metadata waits at most 30 s for the write
+lock, then answers `503` `WRITE_LOCK_BUSY`. Nothing was changed; try again.
 
 ### gRPC server
 
