@@ -23,8 +23,8 @@
 
   <ItemGroup>
     <PackageReference Include="PhoenixmlDb.Core" Version="2.8.1" />
-    <PackageReference Include="PhoenixmlDb.XQuery" Version="3.2.0" />
-    <PackageReference Include="PhoenixmlDb.Xslt" Version="3.2.0" />
+    <PackageReference Include="PhoenixmlDb.XQuery" Version="3.3.0" />
+    <PackageReference Include="PhoenixmlDb.Xslt" Version="3.3.0" />
   </ItemGroup>
 
 </Project>
