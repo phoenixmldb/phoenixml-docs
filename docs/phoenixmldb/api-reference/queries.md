@@ -113,6 +113,10 @@ await foreach (var item in products.QueryAsync("""
 
 Pass ordinary .NET values (`string`, `int`, `long`, `decimal`, `double`, `bool`). Variable names are matched in no namespace. When a declaration carries a type (`declare variable $n as xs:integer external;`) and the supplied value is a `string`, the string is cast to the declared type; a value that does not match the declared type raises a type error. A declared external variable that is not supplied, and has no default, raises `XPDY0002`.
 
+A node passed in as an external variable, alone or inside a sequence, is refused with
+`phx:XPDY9002`. Pass the node's serialized text instead. Atomic values (strings, numbers, booleans
+and sequences of them) are bound as usual.
+
 ## Query Results
 
 `QueryAsync` returns `IAsyncEnumerable<object>`. Every item is a `string`: nodes are serialized as markup, and atomic values as their lexical form, using the adaptive output method.
@@ -141,7 +145,15 @@ await foreach (var item in products.QueryAsync(
 
 ## XQuery Update
 
-The embedded query surface does not apply XQuery Update Facility expressions to stored documents: an updating query against a container changes nothing. Modify documents with `PutDocumentAsync` (which replaces the whole document) and `DeleteDocumentAsync`, directly or inside a write transaction.
+A query cannot change a stored document. A query that inserts, deletes, replaces or renames a node
+(outside `copy … modify … return`) ends with `XUST0002` ("A query cannot change a stored document")
+and changes nothing. This holds for the embedded API, the gRPC server and the XRX web API. Modify
+documents with `PutDocumentAsync` (which replaces the whole document) and `DeleteDocumentAsync`,
+directly or inside a write transaction. To work on a changed copy in a query, use copy-modify:
+
+```xquery
+copy $c := /order modify replace value of node $c/status with 'shipped' return $c
+```
 
 ## In Transactions
 
@@ -206,6 +218,8 @@ Errors surface when the sequence is enumerated, not when `QueryAsync` is called.
 | `XPST0017` | Unknown function |
 | `XPTY0004` | Type error |
 | `XPDY0002` | External variable not bound |
+| `XUST0002` | The query tries to change a stored document |
+| `phx:XPDY9002` | A node was passed in as an external variable |
 | `FOAR0001` | Division by zero |
 | `FORG0001` | Invalid value for cast |
 

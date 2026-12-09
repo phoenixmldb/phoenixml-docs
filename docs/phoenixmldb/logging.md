@@ -80,6 +80,8 @@ alert on the id or name, not the message.
 | 1025 | ValueIndexesOutdated | Warning |
 | 1026 | UnknownQueryAstNodeType | Warning |
 | 1027 | UnknownPlanOperatorType | Warning |
+| 1030 | PathIndexesOutdated | Warning |
+| 1031 | IndexPatternsOutdated | Warning |
 
 Events 1026 and 1027 occur with a `PhoenixmlDb.XQuery` library of another version than the one the
 database is pinned to, when a type in a query or a query plan is unknown to the database. Each event
@@ -99,12 +101,17 @@ is logged one time for each type in a process. Neither event occurs with the pin
 | 1101 | FullTextDocumentDropped | Error |
 | 1102 | CallerCallbackThrew | Error |
 | 1103 | FullTextIndexUnusable | Error |
+| 1104 | IndexPatternUnusable | Warning |
 
 Event 1103 is logged once for a container, by the full-text indexer, after the pass that marks the
 container stale has committed: `PhoenixmlDb: the full-text index of container '<name>' cannot be
 opened or updated; the container is marked stale. Full-text search refuses it and its other indexes
 are not used until DocumentDatabase.RebuildIndexesAsync rebuilds them.` Who rebuilds it, and when,
 is in [Full-Text Search: An index that cannot be read](full-text-search.md#an-index-that-cannot-be-read).
+
+Events 1030, 1031 and 1104 are logged when a database opens, once per container (1104: per container
+and index). They are described in
+[Indexing: Indexes written in an earlier format](indexing.md#indexes-written-in-an-earlier-format).
 
 ### Cluster (2000–2099)
 
@@ -134,21 +141,54 @@ is in [Full-Text Search: An index that cannot be read](full-text-search.md#an-in
 | 2023 | CommitAdvanceFailed | Error |
 | 2024 | TermStartEntryFailed | Error |
 | 2025 | TermNotStored | Error |
+| 2026 | ShutdownWorkNotEnded | Error |
+| 2027 | CommittedEntryMissing | Error |
+| 2028 | SlowAppendEntriesHandled | Warning |
+| 2029 | LeaderSilentToPeer | Warning |
+| 2030 | ApplyLagging | Warning |
+| 2031 | CommittedEntryConflict | Critical |
+| 2032 | StartingFromAppliedPosition | Information |
+| 2033 | StartingWithNoAppliedPosition | Information |
+| 2034 | WorkFaulted | Error |
+| 2035 | CaughtUpAfterLag | Information |
+| 2036 | CaughtUpAfterStart | Information |
+| 2037 | PeerAnswersAgain | Information |
+| 2038 | PeerAnswerLate | Warning |
 | 2090 | StaleTimeoutNowIgnored | Debug |
 | 2091 | RequestVoteReceived | Debug |
 | 2092 | VoteGranted | Debug |
 | 2093 | AppendEntriesReceived | Debug |
 | 2094 | ElectionStarted | Debug |
+| 2095 | ApplyCommandRejected | Warning |
+| 2096 | ApplyFailed | Error |
 
 `PeerRequestFailed` (2010) names the request (`RequestVote`, `AppendEntries` or `TimeoutNow`) and
-the peer. A node that is shutting down doesn't report its own shutdown as a peer failure.
+the peer. For a `RequestVote` or `AppendEntries` it is written at most once a second for a peer, and
+names the failures not logged. A node that is shutting down doesn't report its own shutdown as a peer
+failure. `BecameCandidate` (2004) names the last `AppendEntries` the node accepted and the last to
+arrive, how long ago and from whom, or that none came since the node started.
 
 | Event | When |
 |---|---|
 | 2022 | A leader refused a replication request that claims its own term |
-| 2023 | An error while the node advanced its commit index or applied an entry after a peer answered |
+| 2023 | An error while the node advanced its commit index after a peer answered. An error of an apply is 2095 or 2096 |
 | 2024 | A new leader could not append the entry that starts its term; the next write appends it |
 | 2025 | The node could not store a new term or a vote in its Raft log; it stays in the term it stored |
+| 2026 | At shutdown, work the node started itself (an election, the start of a term, replication) had not ended within 10 s; the node stopped without it. The message names the work |
+| 2027 | A committed index has no entry in the node's Raft log. The node stopped applying at that index and its health is Unhealthy. Its Raft log must be rebuilt |
+| 2028 | A follower took longer than the heartbeat interval to handle one AppendEntries request. Names the time waiting for its lock and storing, the entry count and the GC pause time. At most one a second |
+| 2029 | A leader sent nothing to a peer for longer than twice the heartbeat interval. Names the gap and the GC pause time. At most one a second for each peer |
+| 2030 | The commit index is more than 1,000 entries ahead of what the node has applied. Names both indexes. At most one a second |
+| 2031 | A replication request would have replaced an entry at or below the node's commit index. The node refused it and kept its log. At most one a second |
+| 2032 | The node starts after the entry its store applied last. Names that index and term and the last index of its Raft log |
+| 2033 | The node's store records no applied position; the node applies its Raft log from index 1. Names the last index of the log |
+| 2034 | Background work of the node (an election, a replication, the start of a term, the apply loop) ended with an error that no code of its own handled. Names the work and the error's type and stack |
+| 2035 | The node has applied up to the commit index again after lagging it by more than 1,000 entries. Names the largest lag and how long since the lag first passed the bound |
+| 2036 | Once after each start: the node has applied up to a commit index it was given. Names the entries applied since the start and the time since it |
+| 2037 | A peer answered after requests to it failed. Names the number of failed requests and the time since the first |
+| 2038 | A leader that sends to a peer has had no answer from it for longer than twice the heartbeat interval, and no request to it failed meanwhile. Names the time since the answer and since the last send. At most one a second for each peer |
+| 2095 | Every node refuses the command of a committed entry. The entry counts as applied and nothing of it is written. Names the index and the command type |
+| 2096 | Applying a committed entry failed with an error of the node. The node stopped applying at that index and its health is Unhealthy. Names the index and the error type |
 
 See [Cluster Mode: The result of a write](deployment/cluster-mode.md#the-result-of-a-write).
 

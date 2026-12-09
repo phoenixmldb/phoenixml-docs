@@ -27,7 +27,7 @@ packages. The database is built against these versions:
 | `PhoenixmlDb.Core` | 2.5.0 |
 | `PhoenixmlDb.XQuery` | 2.9.0 |
 | `PhoenixmlDb.Xslt` | 2.9.0 |
-| `LightningDB` (LMDB 1.0.1) | 0.23.1 |
+| `LightningDB` (LMDB 1.0.1) | 0.24.0 |
 
 For code that uses `PhoenixmlDb.Core` directly, `NodeReader` takes a string-value resolver:
 `new NodeReader(buffer, resolver)`, or `NodeReader.WithoutStringValueResolver(buffer)`. Reading the

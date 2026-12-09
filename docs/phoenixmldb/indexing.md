@@ -8,7 +8,7 @@ sort: 5
 
 Indexes give PhoenixmlDb access paths into stored documents and their metadata. Six kinds can be declared on a container; how much each one is used today differs a lot, and [What uses each index today](#what-uses-each-index-today) says exactly which reads consult which index.
 
-> **Note:** Indexes are declared once, at container-creation time, via `ContainerOptions.Indexes`. There is no API to add or drop an index against a container that already exists — see [Indexes are declared at creation time only](#indexes-are-declared-at-creation-time-only), below.
+> **Note:** Indexes are declared when a container is created, through `ContainerOptions.Indexes`, and can be added to or dropped from an existing container with `AddIndexAsync` and `DropIndexAsync`. See [Adding and dropping indexes](#adding-and-dropping-indexes), below.
 
 ## Index Types
 
@@ -40,6 +40,34 @@ opts.Indexes
     .AddPathIndex("/product/category")
     .AddPathIndex("/product/price");
 ```
+
+The patterns an index accepts are in [Path patterns](#path-patterns).
+
+**Entries.** A path index stores each node it indexes under its path from the root. It also stores
+the node under the suffixes of that path whose lengths are the step counts of the container's
+relative and `//` patterns. With `//section` and `//x/y/a`, a node is stored under its whole path and
+under its last 1 and 3 steps. The whole path is keyed apart from the suffixes.
+
+**Lookups.** XQuery does not read the path index. An embedded host reads it through the
+`IndexManager` (`PhoenixmlDb.Indexing`):
+
+- `TryQueryByPath(tx, container, path, out nodes)` answers only when the index gives exactly what
+  evaluating the path over the container's documents selects. Otherwise it returns `false`. It
+  answers:
+  - a path from the root (`/a/b`, `/a/@id`: the nodes at exactly that path) that one of the
+    container's path patterns matches;
+  - a path at any depth (`//a/b`, `//@id`: the nodes whose path ends with it) whose step count is
+    that of one of the container's relative or `//` patterns, when such a pattern matches it.
+
+  Named steps without a prefix only. It returns `false` for a wildcard, a prefixed (namespaced) name
+  step (`p:item`, `@p:id`; a path with any `:` is refused), a path that does not start with `/`, or a `//` after the first step; for
+  a container whose indexes are being built or are stale; and for a container whose path indexes
+  are in the earlier entry format ([Indexes written in an earlier format](#indexes-written-in-an-earlier-format)).
+- `QueryByPath(tx, container, path)` returns what `TryQueryByPath` finds. Where `TryQueryByPath`
+  returns `false`, it throws `InvalidOperationException`.
+- `PathIndexer.IndexNode` and `PathIndexer.RemoveNode` take the suffix lengths to store.
+  `PathIndexer.QueryByPath` is a lookup of one key. It is exact only for the lengths every node was
+  indexed with.
 
 ### Value Index
 
@@ -109,7 +137,11 @@ of the path, and a query that compares element content is answered by a scan. An
 holds the `IndexManager` (`PhoenixmlDb.Indexing`) can read any value index directly with
 `IndexManager.QueryByValue(tx, container, pathPattern, value)`, which returns node ids; the two
 servers do not expose it. On a container whose value indexes are in an earlier key format it throws
-`InvalidOperationException` naming `DocumentDatabase.RebuildIndexesAsync`.
+`InvalidOperationException` naming `DocumentDatabase.RebuildIndexesAsync`. It reads its path as a
+node's whole path from the root, so it refuses a path with a `//` after the first step
+(`/a//b/@x`) with `InvalidOperationException`. Name the whole path (`/a/q/b/@x`), or query the
+container. The query planner plans only an absolute path of named child steps, so this does not
+change which queries use a value index.
 
 **Evaluated on every document**, with the answer of a container without the index:
 
@@ -185,9 +217,12 @@ holds the database write lock, so writes wait until it ends.
 | EPS REST server | `POST /api/containers/{containerId}/indexes/rebuild` |
 | Embedded | `DocumentDatabase.RebuildIndexesAsync(containerName)`, or `RebuildStaleIndexesAsync()` for all |
 
-A container without a value index is not affected. This build writes container records in record
-format 5; an earlier build that reads a format 5 record fails with
-`Unsupported container record version: 5`.
+A container without a value index is not affected.
+
+This build writes container records in record format 11. Record formats are append-only and
+forward-only: an engine that predates a record format refuses to open the database with an
+`InvalidDataException` that names the unsupported record version. There is no downgrade once this
+build has written a database.
 
 ### Full-Text Index
 
@@ -243,6 +278,11 @@ var container = await db.CreateContainerAsync("products", opts =>
 
 The name must match the stored name exactly, namespace included. A container that sets no `DefaultMetadataNamespace` stores unqualified names in `https://schemas.phoenixml.dev/2026/app` (`Container.DefaultApplicationMetadataNamespace`), not in no namespace, so an index on `new XdmQName(NamespaceId.None, "author")` would not cover them.
 
+Each qualified name has its own index: indexes on one local name in different namespaces can all
+exist, and each answers only its own name. Listings name a metadata index by its EQName,
+`Q{namespace-uri}local-name` (`Q{}author` for no namespace). See
+[Metadata: Metadata Indexing](metadata.md#metadata-indexing).
+
 **Reads that use it:** `IContainer.QueryMetadataAsync` and `QueryMetadataRangeAsync`. `phx:metadata()` in XQuery does not consult it.
 
 ```csharp
@@ -253,9 +293,52 @@ await foreach (var info in container.QueryMetadataAsync(
 }
 ```
 
+## Path patterns
+
+The path pattern of a path, value or full-text index is an optional `/` or `//`, then steps
+separated by `/` or `//`. A step is a name (`item`, `p:item`) or `*`. The last step may be an
+attribute step: `@` and a name or `*` (`@id`, `@*`). White space around the pattern is ignored.
+
+Each `//` matches at any depth below the step before it, as in XPath:
+
+| Pattern | Names |
+|---|---|
+| `//book//title` | a `title` anywhere below a `book` |
+| `/lib//book//title` | a `title` anywhere below a `book` anywhere below a `lib` at the top |
+| `//a//@id` | an `id` attribute anywhere below an `a` |
+| `//a//b//c` | a `c` below a `b` below an `a` |
+
+Any other pattern is refused with `PathPatternException` (an `ArgumentException`). The message names
+the position, counted from 0, and what is there, and does not repeat the pattern. Refused:
+
+- a character that no step has (`[`, `|`, `(`, `$`, a number such as `²`);
+- white space inside the pattern;
+- a step `.` or `..`;
+- a name that starts with a digit;
+- `//` followed by `/`, or a `/` with no step after it;
+- an attribute step that is not the last step.
+
+A pattern is checked before anything is stored or proposed, wherever a definition enters the
+engine:
+
+| Where | Answer |
+|---|---|
+| `DocumentDatabase.CreateContainerAsync` (its options' indexes), `AddIndexAsync` | `PathPatternException` |
+| A write batch's `CreateContainerOp` and `AddIndexOp` | `WriteBatchRefusedException` with the `PathPatternException` inside; nothing of the batch is written |
+| A replicated index add | refused by the node that proposes it; the command does not enter the log |
+| gRPC `IndexService.CreateIndex` | `success = false` with the message |
+| XRX web API container create and index add | `400` |
+| A dump load that creates a container with such an index | `DumpLoadException`; nothing is loaded |
+
+`PathPatternException` is a `PhoenixmlDb.Storage` type. `PathPatternParser.Parse`,
+`IndexConfiguration.AddPathIndex`, `AddValueIndex` and `AddFullTextIndex` in `PhoenixmlDb.Indexing`,
+and `IndexManager.QueryByPath` and `QueryByValue` throw it too. PhoenixmlDb.Core's builders
+(`ContainerOptions.Indexes`) do not check the pattern: they accept `/a[1]`, and the definition is
+refused where it enters the engine, as in the table above.
+
 ## Creating Indexes
 
-### Indexes are declared at creation time only
+### Declaring indexes when a container is created
 
 Every index type above is configured through the same fluent `ContainerOptions.Indexes` builder, passed to `CreateContainerAsync` (or `OpenOrCreateContainerAsync`):
 
@@ -271,7 +354,101 @@ var container = await db.CreateContainerAsync("products", opts =>
 });
 ```
 
-There is no equivalent of adding or dropping an index against a container that already exists — indexes are part of a container's configuration, fixed at creation. Documents inserted afterward are indexed automatically (once indexing is enabled — see below); documents that existed before an index was declared are not retroactively indexed until you [rebuild](#rebuilding-and-stale-indexes). If your requirements change, create a new container with the index configuration you need and migrate documents into it.
+Documents inserted afterward are indexed automatically, once indexing is enabled (see below).
+
+### Adding and dropping indexes
+
+`AddIndexAsync` adds an index to an existing container, and `DropIndexAsync` drops one. Indexing
+must be enabled ([below](#enabling-indexing)); otherwise both throw `InvalidOperationException`.
+
+```csharp
+using PhoenixmlDb.Core;
+using PhoenixmlDb.Storage;
+
+db.EnableIndexing();
+
+var priceIndex = new IndexConfiguration()
+    .AddValueIndex("/product/@price", XdmValueType.XdmDecimal)
+    .Indexes.Single();
+
+IndexBuildHandle build = await db.AddIndexAsync("products", priceIndex);
+await build.Completion;   // optional: the build also runs on its own
+
+await db.DropIndexAsync("products", IndexDropTarget.ValueIndex("/product/@price"));
+```
+
+**Adding an index** stores its definition and builds it over the stored documents, online. Only the
+added index is pending:
+
+- `ListIndexes` reports the added index `Building` (or `Failed`), and the others `Complete`.
+- Queries keep using the complete indexes. The added index is not consulted until its build has
+  covered every document. Meanwhile a query answers exactly as it does without that index, by
+  scanning or through the other indexes.
+- The build writes only the entries of the kinds being built. For a path index, that is every path
+  index of the container, because a path index's entries depend on the others.
+- A full-text search is refused only while the full-text index itself is being built.
+- Writes during the build index every declared index, the new one included.
+
+Adding an index to a container whose indexes are already stale demotes the whole container until the
+build completes: every index reports `Building`, and queries scan. A write made while indexing is off,
+during a build, restarts the build from the first document over every index.
+
+Adding a definition identical to one already present succeeds and changes nothing. A different
+definition on the same target (a value index on the same path with another type) throws
+`IndexAlreadyExistsException`. An unknown container is `ContainerNotFoundException`. A pattern that is
+not a [path pattern](#path-patterns) is `PathPatternException`.
+
+**Dropping an index** names it with an `IndexDropTarget`: `ValueIndex(pathPattern)`,
+`PathIndex(pathPattern)`, `NameIndex(namespaceName)`, `FullTextIndex(pathPattern)` or
+`MetadataIndex(XdmQName)`. These are the kind and target that `ListIndexes` reports. Dropping an
+index demotes the whole container until the rebuild of the remaining indexes completes. A target that
+names no index of the container throws `IndexNotFoundException`.
+
+Dropping a full-text index:
+
+| Where | What happens |
+|---|---|
+| Embedded `DropIndexAsync` | The Lucene index is removed in the drop's own transaction. If another holder has the full-text indexer lease, it throws `IndexDropBusyException` and changes nothing; try again |
+| A write batch's `DropIndexOp`, and XRX web API `DELETE …/indexes/{indexName}` | The drop commits, and the Lucene index is removed in the background |
+| gRPC `DropIndex`, no Raft | Answered `Unavailable` when the lease is busy; nothing is changed |
+| gRPC `DropIndex`, Raft | Replicated; the Lucene index is removed later, in the background |
+
+**On the servers:** gRPC `IndexService` (`CreateIndex`, `DropIndex`, `ListIndexes`), and on the XRX
+web API `POST /api/containers/{containerId}/indexes` and `DELETE /api/containers/{containerId}/indexes/{indexName}`.
+See [Server Mode: Indexes](deployment/server-mode.md#rest-server-indexes).
+
+### Index states
+
+`DocumentDatabase.ListIndexes(containerName)` returns one `IndexInfo` per index:
+`IndexInfo(string Kind, string Target, IndexState State, string? BuildWatermark, string? FailureReason)`.
+`Kind` is `name`, `path`, `value`, `fulltext` or `metadata`. `ListIndexes` reads the container's
+committed record.
+
+| `IndexState` | Meaning |
+|---|---|
+| `Complete` | Built over every document and in use |
+| `Building` | A build of this index is running. `BuildWatermark` is the name of the last document it indexed |
+| `Stale` | The index may be missing entries and is not consulted until a rebuild |
+| `Failed` | The build stopped with an error. `FailureReason` gives the exception type and message. The build continues from where it stopped on the next add, a rebuild, or a reopen |
+
+The gRPC server's index list reports each index's own state.
+
+### Waiting for builds
+
+```csharp
+await db.WaitForIndexBuildsAsync();            // every container
+await db.WaitForIndexBuildsAsync("products");  // one container
+```
+
+`DocumentDatabase.WaitForIndexBuildsAsync(containerName?)` runs every pending build, or the one
+container's, to completion and returns. It continues a build that an earlier process left
+unfinished, and joins one that is running. A build that fails throws here; calling it again continues
+that build. Cancelling stops the wait, not the builds. It throws `InvalidOperationException` when
+indexing is not enabled, and `ContainerNotFoundException` for an unknown container.
+
+Builds also continue in the background whenever a database is opened with indexing enabled. They
+stop when the database is closed, and keep their progress. A tool that opens the database for one
+command calls `WaitForIndexBuildsAsync` before it closes the database, if the index must be finished.
 
 ### Enabling indexing
 
@@ -306,6 +483,29 @@ var result = await db.RebuildIndexesAsync("products");
 
 `RebuildStaleIndexesAsync()` rebuilds every container `ContainersWithStaleIndexes()` lists and returns the results by container name. Until a stale container is rebuilt, reads against it scan instead of using its indexes.
 
+#### Indexes written in an earlier format
+
+Opening a database logs a warning for each container whose index entries need a rebuild. The
+rebuild operations are the ones in the table under
+[Indexes created by an earlier build](#indexes-created-by-an-earlier-build).
+
+| Event | Level | Container | Until it is rebuilt |
+|---|---|---|---|
+| 1030 `PathIndexesOutdated` | Warning | Declares a path index, and its record was written before path index entry format 2 | Its path index lookups are refused (`TryQueryByPath` returns `false`). `ContainersWithStaleIndexes()` lists it, and `ListIndexes` reports its path indexes `Stale`. Its other indexes stay in use. |
+| 1031 `IndexPatternsOutdated` | Warning | Has an index whose pattern has a `//` after its first step, with entries written by an earlier build | `ContainersWithStaleIndexes()` lists it, and its path, value and full-text indexes report `Stale`. Its path lookups are refused, its value lookups throw `InvalidOperationException` and its queries scan instead of using its value indexes, and `SearchFullText` throws `InvalidOperationException`. |
+
+Only a rebuild (`RebuildIndexesAsync`, which clears the container's entries first) records the
+current path index entry format. An index added to such a container leaves it in the earlier one. A
+container without a `//` after the first step of a pattern is not affected by event 1031.
+
+A stored definition whose pattern is not a [path pattern](#path-patterns), in a database or a
+replicated log written by an earlier build, is not refused when it is read. The index is left out: it is
+neither built nor looked up, and the container's other indexes, its writes and its queries go on.
+`ListIndexes` and gRPC `ListIndexes` report it `Failed`, with a reason that ends "Drop it.". Opening
+the database logs event 1104 `IndexPatternUnusable` (Warning) once per container and index. Drop the
+index (`DropIndexAsync`, gRPC `DropIndex`, `DELETE /api/containers/<id>/indexes/<name>`) and add it
+again with a pattern.
+
 `RebuildIndexesAsync` requires `EnableIndexing()` to have been called first (it throws `InvalidOperationException` otherwise). It runs in one write transaction holding the database's write lock, so writes to every container wait for it; don't call it while holding a transaction from `BeginWriteAsync`. It clears the container's previous index entries, walks every stored document, and re-indexes (or, for full-text, re-enqueues) each one — see [Rebuilding](full-text-search.md#rebuilding) for the full-text-specific guarantees this gives you immediately, before any drain.
 
 ## What uses each index today
@@ -318,7 +518,7 @@ Index use is automatic: there is no index hint or `pragma` syntax. An index chan
 | Full-text | `IndexManager.SearchFullText` |
 | Metadata | `IContainer.QueryMetadataAsync`, `QueryMetadataRangeAsync` |
 | Name | `IndexManager.QueryElements`, `QueryAttributes` only; not XQuery |
-| Path | `IndexManager.QueryByPath` only; not XQuery |
+| Path | `IndexManager.TryQueryByPath`, `QueryByPath` only; not XQuery |
 | Structural | `IndexManager.GetChildren`, `GetParent`, `GetDescendants`, `GetAncestors` only; not XQuery |
 
 A name, path or structural index therefore costs write time and storage without speeding up any XQuery today.
@@ -329,7 +529,7 @@ A name, path or structural index therefore costs write time and storage without 
 
 1. **Index for the reads that consult the index** — see [What uses each index today](#what-uses-each-index-today).
 2. **Use appropriate value types** — match `XdmValueType` to your data so range comparisons are typed correctly, not lexicographic.
-3. **Declare all the indexes a container needs up front** — there is no way to add one later without recreating the container.
+3. **Wait for a build before you rely on an index** — `WaitForIndexBuildsAsync`, or poll `ListIndexes` until the index is `Complete`.
 4. **Rebuild after enabling indexing on documents written before it was on** — otherwise those documents are correct but silently unindexed until you do.
 
 **Don't:**

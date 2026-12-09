@@ -72,7 +72,7 @@ var after = manager.SearchFullText(docs.Id, "walrus");
 
 The mechanism: `PendingFullTextDocuments` names exactly the documents Lucene cannot be trusted for. A search reads that set, asks Lucene for hits and **discards any that belong to a pending document**, then evaluates every pending document directly against its current stored content using the same node selection the drain worker itself indexes. The two result sets are merged and ranked together. An updated or deleted document is reflected immediately for the same reason — its new state is either evaluated directly (update) or absent entirely (delete), regardless of what the not-yet-refreshed Lucene index still holds for it.
 
-One consequence worth knowing: a multi-word query is matched as a contiguous phrase at the exact token-position gaps the query itself analyzes to — not "these words appear somewhere in some order" — on **both** the Lucene branch and the direct-evaluation branch, so the two branches never disagree about a phrase query just because the worker has or hasn't run. This is stricter than XQuery's own `contains text` phrase matching; see [What this page does not cover](#what-this-page-does-not-cover), below, and design 07 §7.6 if you plan to build `contains text` acceleration on top of this index.
+One consequence worth knowing: a multi-word query is matched as a contiguous phrase at the exact token-position gaps the query itself analyzes to — not "these words appear somewhere in some order" — on **both** the Lucene branch and the direct-evaluation branch, so the two branches never disagree about a phrase query just because the worker has or hasn't run. How the index analyses text, and how that relates to `contains text`, is in [How the index analyses text](#how-the-index-analyses-text).
 
 ## Draining the queue
 
@@ -121,7 +121,7 @@ A rebuild clears the container's previous Lucene entries and its full-text queue
 
 ### After an engine upgrade
 
-A full-text index records which text analysis built it. `EnableIndexing()` compares that record with the analysis the running engine uses, and marks every container that doesn't match as stale. It does this before anything else can write through the new manager. Indexes built before this record existed carry none, so **the first time you open an existing database with indexing enabled after upgrading, every full-text index is marked stale and must be rebuilt once**. The same happens whenever a later PhoenixmlDb.XQuery release changes full-text analysis. The next one is expected to add stemming and case sensitivity.
+A full-text index records which text analysis built it. `EnableIndexing()` compares that record with the analysis the running engine uses, and marks every container that doesn't match as stale. It does this before anything else can write through the new manager. Indexes built before this record existed carry none, so **the first time you open an existing database with indexing enabled after upgrading, every full-text index is marked stale and must be rebuilt once**. The same happens whenever the full-text analysis changes. Plan for one rebuild per full-text container on upgrade.
 
 - **gRPC server:** nothing to do. `StaleIndexRebuildService` rebuilds stale containers in the background at startup.
 - **Embedded applications:** rebuild after enabling indexing:
@@ -203,48 +203,26 @@ The benchmark harness is committed at `benchmarks/PhoenixmlDb.Benchmarks.FullTex
 
 Several things a full-text search page would normally cover are deliberately **not here**, because they belong to later phases of the design that introduced this index (`docs/design/07-query-extensibility-and-full-text.md` in the engine repository):
 
-- **XQuery's `contains text` does not use this index.** It evaluates by scanning — correct, just not accelerated. (Before `PhoenixmlDb.XQuery` 1.8.0 it did not run at all: it threw a `NullReferenceException` at query-compile time, [`phoenixmldb-xquery#15`](https://github.com/phoenixmldb/phoenixmldb-xquery/issues/15). The engine now pins 1.8.0. See [XQuery Full-Text](../language-reference/xquery/full-text.md).) Accelerating it is a later phase with a documented prerequisite: this index matches phrases more strictly than `contains text` itself does, so using it as a candidate source naively would silently drop matches the evaluator would otherwise confirm.
+- **XQuery's `contains text` does not use this index.** It evaluates by scanning — correct, just not accelerated. See [XQuery Full-Text](../language-reference/xquery/full-text.md).
 
-### Why the two disagree about a phrase
+### How the index analyses text
 
-Both are exact. **They differ in whether stop-word removal closes the gap**, and that is the whole
-of it:
+`contains text` follows the defaults of XQuery and XPath Full Text 3.0: with no match option, no
+stemming, no stop words removed, diacritics insensitive, case insensitive. A container's full-text
+index stems, ignores case, keeps every word (stop words included) and folds diacritics. So its
+candidates include every document that `contains text` matches: a search for `cafe` finds a
+document that holds `Café`, and a phrase with a stop word in it (`walrus and the carpenter`) finds
+only documents with that word in that place.
 
-| | matches on |
-|---|---|
-| `contains text` | adjacency over the **stop-word-compacted** token stream |
-| this index | a slop-0 phrase query over **absolute** token positions, so a removed stop word leaves a gap |
+An index records the analysis it was built with. An index built with another analysis is marked
+stale when the database opens with indexing enabled, and is rebuilt once
+([After an engine upgrade](#after-an-engine-upgrade)). Until then, full-text search on that container
+is refused and its other indexes are not used.
 
-Measured on `PhoenixmlDb.XQuery` 1.8.0, with `<p>the walrus and the carpenter</p>`:
+The engine references Lucene.Net 4.8.0-beta00018 and `Lucene.Net.Analysis.Common` for its
+full-text index. PhoenixmlDb.XQuery depends on no Lucene package; a host that uses Lucene references
+it itself.
 
-```xquery
-. contains text 'walrus carpenter'   (: true  — "and the" are removed, so the terms are adjacent :)
-. contains text 'carpenter walrus'   (: false — order still matters :)
-```
-
-Order is respected and adjacency is required; it is the *analyzed* stream that adjacency is
-measured over. **The gap must be entirely stop words** — a single ordinary word in it blocks the
-match:
-
-| document | `contains text 'aa bb'` |
-|---|---|
-| `<p>aa and the bb</p>` | matches — gap is all stop words |
-| `<p>aa the w1 bb</p>` | **no match** — one ordinary word in the gap |
-| `<p>aa xx yy bb</p>` | no match |
-
-**`using no stop words` does not change any of this.** The option parses and is inert on 1.8.0,
-so it cannot be used to make a phrase position-exact against the source text.
-
-> **The consequence for you:** `IndexManager.SearchFullText` can **miss** a document that
-> `contains text` matches, whenever the phrase spans removed stop words. The two are not
-> interchangeable, and the index is the stricter of the two.
-
-**Which words are removed is fixed on 1.8.0**: the analyzer is selected from the query's language
-and stemming settings, and its stop-word list comes with it. Pluggable analysis is designed but
-**not implemented as of 1.8.0**, so there is currently no supported way to supply your own list —
-`FullTextIndexOptions.StopWords` is accepted and has no effect, and the `using stop words` match
-option is inert (see
-[XQuery Full-Text](../language-reference/xquery/full-text.md#diacritics-wildcards-stop-words-and-thesaurus-parsed-not-applied)).
 - **`phx:search` does not exist yet.** A native, non-portable search surface is planned as a later phase.
 - **Analysis, resource providers and scoring are not pluggable yet.** Language, stemming and case-sensitivity are configurable per index (`FullTextIndexOptions`), but the analyzer itself, stop-word/thesaurus resources, and the scorer are fixed.
 - **`FullTextIndexOptions.StopWords` is accepted but has no effect.** You can set it; nothing reads it — no error, no behavior change. This is a real, pre-existing gap (the mapping from the container-facing options to the engine's internal analysis options simply does not carry `StopWords` across), not something this page is glossing over.
