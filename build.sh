@@ -49,7 +49,7 @@ echo "  $(( (STEP_END - STEP_START) / 1000000 ))ms"
 echo ""
 echo "--- Restoring API XML docs ---"
 if [ "$XMLDOC_DIR" = "$XMLDOC_DIR_DEFAULT" ]; then
-  dotnet build --nologo -v quiet "$ENGINE_DOCS" >/dev/null
+  dotnet build --nologo -v quiet -p:EnableAppHostPackDownload=true "$ENGINE_DOCS" >/dev/null
   echo "  from the pinned engine packages (api/EngineDocs)"
 else
   echo "  XMLDOC_DIR override: $XMLDOC_DIR"
@@ -97,7 +97,7 @@ echo "--- Generating API reference ---"
 STEP_START=$(date +%s%N)
 # --no-build below: build it here explicitly. A fresh checkout has no binary,
 # and without this the step either fails outright or silently runs a stale one.
-dotnet build --nologo -v quiet "$API_GENERATOR" >/dev/null
+dotnet build --nologo -v quiet -p:EnableAppHostPackDownload=true "$API_GENERATOR" >/dev/null
 dotnet run --no-build --project "$API_GENERATOR" -- \
   "$XSLT_STYLESHEET" \
   "$INTERMEDIATE" \

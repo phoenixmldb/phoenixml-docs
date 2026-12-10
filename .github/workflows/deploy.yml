@@ -19,8 +19,15 @@ permissions:
   contents: read
 
 jobs:
+  # Linux runner choice. A pull request from a fork always runs on a GitHub-hosted runner
+  # (ubuntu-latest). All other events (push, tag, schedule, manual run, a call from another
+  # workflow, and a pull request from a branch in this repository) use the runner labels in the
+  # repository variable LINUX_RUNS_ON, as a JSON array. When LINUX_RUNS_ON is not set, every
+  # event uses ubuntu-latest. The form `fork-pr && 'ubuntu-latest' || fromJSON(...)` is safe:
+  # `a && b || c` gives c only when b is false, and 'ubuntu-latest' is a non-empty string, so it
+  # is true. Windows and macOS jobs stay on GitHub-hosted runners.
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
@@ -45,8 +52,11 @@ jobs:
           dotnet-version: '10.0.x'
 
       # build.sh's manifest step is Python. Named here so a change to the
-      # runner image cannot quietly remove it.
+      # runner image cannot quietly remove it. Only on GitHub-hosted runners:
+      # setup-python has builds for the hosted images only, and our self-hosted
+      # runners supply python3 themselves.
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: '3.x'
 
@@ -84,6 +94,8 @@ jobs:
 
   deploy:
     # Only main publishes. A PR has already proved the build above.
+    # Stays on a GitHub-hosted runner: wrangler is installed from npm and deploys
+    # to the Cloudflare API, and our self-hosted runners cannot reach those hosts.
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
